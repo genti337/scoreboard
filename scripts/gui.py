@@ -24,6 +24,12 @@ STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
 CSRF_TOKEN = secrets.token_urlsafe(32)
 SETTINGS_FILE = STATE_DIR / "settings.json"
 process_lock = threading.RLock()
+COUNTDOWN_LEAGUES = {
+    "nfl": "football", "college-football": "football",
+    "mlb": "baseball", "college-baseball": "baseball",
+    "nba": "basketball", "mens-college-basketball": "basketball",
+    "womens-college-volleyball": "volleyball", "mens-college-volleyball": "volleyball",
+}
 
 
 @app.before_request
@@ -139,8 +145,8 @@ HTML = """
   <div id="celebrations-wrapper">
     <div class="section-label">Scoring celebrations</div>
     <label><input type="checkbox" id="celebrations-enabled"> Enable full-board celebrations</label>
-    <label>Seconds per scoring play <input type="number" id="celebration-seconds" min="1" max="300" value="30"></label>
-    <p>Choose scoring teams below. Enable their football league above; conference filters still apply. Stop and Start to apply changes.</p>
+    <label>Seconds per celebration <input type="number" id="celebration-seconds" min="1" max="300" value="30"></label>
+    <p>Choose teams below. Enable their football league above; conference filters still apply. Stop and Start to apply changes.</p>
     <div class="team-picker">
       <div class="picker-heading">Your celebration teams <span id="celebration-count"></span></div>
       <div id="celebration-selected" aria-live="polite"></div>
@@ -159,6 +165,9 @@ HTML = """
       <option value="field-goal-good">Field goal good</option>
       <option value="field-goal-missed">Field goal missed</option>
       <option value="field-goal-blocked">Field goal blocked</option>
+      <option value="interception">Interception</option>
+      <option value="fumble-recovery">Fumble recovery</option>
+      <option value="turnover-on-downs">Turnover on downs</option>
       <option value="pat-good">PAT good</option>
       <option value="pat-missed">PAT missed</option>
       <option value="pat-blocked">PAT blocked</option>
@@ -226,7 +235,7 @@ HTML = """
       <option value="nebraska|NEB|football|college-football">🏈 Nebraska (NCAAF)</option>
       <option value="notre dame|ND|football|college-football">🏈 Notre Dame (NCAAF)</option>
       <option value="cowboys|DAL|football|nfl">🏈 Dallas Cowboys (NFL)</option>
-      <option value="nebraska|NEB|baseball|college-baseball">⚾ Nebraska (NCAAB)</option>
+      <option value="nebraska|NEB|baseball|college-baseball">⚾ Nebraska (College baseball)</option>
       <option value="astros|HOU|baseball|mlb">⚾ Astros (MLB)</option>
     </select>
 
@@ -235,6 +244,9 @@ HTML = """
     <input type="text" id="countdown-event" placeholder="Event Name">
     <br><br>
     <input type="datetime-local" id="countdown-datetime">
+    <div id="countdown-odds-option" class="hidden">
+      <label><input type="checkbox" id="countdown-odds"> Show football spread and over/under</label>
+    </div>
     <br><br>
   </div>
 
@@ -459,20 +471,22 @@ HTML = """
         if (mode === "countdown") {
           const event = document.getElementById("countdown-event").value.trim();
           const datetime = document.getElementById("countdown-datetime").value;
+          const preset = document.getElementById("gameday-preset").value;
+          countdownArgs = "&event=" + encodeURIComponent(event);
 
-          if (datetime) {
+          if (preset) {
+            const [, abbr, sport, league] = preset.split("|");
+            countdownArgs += "&" + new URLSearchParams({sport, league, team_abbr: abbr});
+            if (sport === "football" && document.getElementById("countdown-odds").checked)
+              countdownArgs += "&countdown_odds=1";
+          } else if (datetime) {
             const dt = new Date(datetime);
             const month = dt.getMonth() + 1;
             const day = dt.getDate();
             const hour = dt.getHours();
             const minute = dt.getMinutes();
 
-            const sport = countdown_sport;
-            const league = countdown_league;
-            const team = countdown_team;
-            const team_abbr = countdown_abbr;
-
-            countdownArgs += `&event=${encodeURIComponent(event)}&month=${month}&day=${day}&hour=${hour}&minute=${minute}&sport=${sport}&league=${league}&team=${team}&team_abbr=${team_abbr}`;
+            countdownArgs += `&month=${month}&day=${day}&hour=${hour}&minute=${minute}`;
           }
         }
 
@@ -488,9 +502,11 @@ HTML = """
         if (mode === "sports" && school) params.set("school_team", school);
         if (mode === "sports" && document.getElementById("ncaavb").checked) params.set("NCAAVB", "1");
         if (mode === "sports" && document.getElementById("ncaamvb").checked) params.set("NCAAMVB", "1");
-        showStatus(await api("/start", {method: "POST", body: JSON.stringify(Object.fromEntries(
+        const started = await api("/start", {method: "POST", body: JSON.stringify(Object.fromEntries(
           Array.from(new Set(params.keys()), key => [key, ["city", "conf", "celebration_team"].includes(key) ? params.getAll(key) : params.get(key)])
-        ))}));
+        ))});
+        if (started.countdown_time) document.getElementById("countdown-datetime").value = started.countdown_time;
+        showStatus(started);
       } else {
         showStatus(await api("/stop", {method: "POST", body: "{}"}));
       }
@@ -611,6 +627,8 @@ HTML = """
       }
 
       if (targetDate) {
+        document.getElementById("gameday-preset").value = "";
+        setGamedayCountdown();
         datetimeInput.value = toLocalIsoString(targetDate);
         eventInput.value = eventName;
         queueSave();
@@ -636,10 +654,14 @@ HTML = """
       return new Date(year, month - 1, day, 0, 0);
     }
 
+    let gamedayRequest = 0;
     async function setGamedayCountdown() {
+      const requestId = ++gamedayRequest;
       const input = document.getElementById("gameday-preset").value;
       const eventInput = document.getElementById("countdown-event");
       const datetimeInput = document.getElementById("countdown-datetime");
+      datetimeInput.readOnly = Boolean(input);
+      document.getElementById("countdown-odds-option").classList.toggle("hidden", input.split("|")[2] !== "football");
 
       if (!input) {
         countdown_sport = "";
@@ -650,6 +672,7 @@ HTML = """
       }
 
       const [team, abbr, sport, league] = input.split('|');
+      document.getElementById("holiday-preset").value = "";
 
       countdown_sport = sport;
       countdown_league = league;
@@ -662,6 +685,7 @@ HTML = """
         " Gameday!";
 
       eventInput.value = eventName;
+      datetimeInput.value = "";
 
       try {
         const data = await api('/get_game_time', {
@@ -678,23 +702,12 @@ HTML = """
           throw new Error(data.error || "Unable to find upcoming game.");
         }
 
-        const targetDate = new Date(
-          data.year,
-          data.month - 1,
-          data.day,
-          data.hour,
-          data.minute
-        );
-
-        if (Number.isNaN(targetDate.getTime())) {
-          throw new Error("Invalid game date returned by server.");
-        }
-
-        datetimeInput.value = toLocalIsoString(targetDate);
-        eventInput.value = eventName;
+        if (requestId !== gamedayRequest) return;
+        datetimeInput.value = data.countdown_time;
         queueSave();
 
       } catch (error) {
+        if (requestId !== gamedayRequest) return;
         console.error("Error getting game time:", error);
         datetimeInput.value = "";
         alert(error.message);
@@ -720,6 +733,9 @@ HTML = """
         renderCelebrationTeams();
         cityList = settings.cities || [];
         [countdown_sport, countdown_league, countdown_team, countdown_abbr] = settings.countdown || ["", "", "", ""];
+        const gameday = document.getElementById("gameday-preset").value;
+        document.getElementById("countdown-datetime").readOnly = Boolean(gameday);
+        document.getElementById("countdown-odds-option").classList.toggle("hidden", gameday.split("|")[2] !== "football");
         updateCityListDisplay();
       } catch (error) {
         document.getElementById("status").textContent = error.message;
@@ -776,7 +792,10 @@ def validate_start(args):
         league, separator, abbr = team.partition(":")
         if not separator or abbr not in celebration_catalog().get(league, []):
             raise ValueError("Choose a valid celebration team.")
-    if args.get("celebration_preview_kind", "touchdown") not in ("touchdown", "field-goal-good", "field-goal-missed", "field-goal-blocked", "pat-good", "pat-missed", "pat-blocked"):
+    if args.get("celebration_preview_kind", "touchdown") not in (
+        "touchdown", "field-goal-good", "field-goal-missed", "field-goal-blocked",
+        "pat-good", "pat-missed", "pat-blocked", "interception", "fumble-recovery", "turnover-on-downs",
+    ):
         raise ValueError("Choose a valid preview event.")
     try:
         duration = int(args.get("celebration_seconds", "30"))
@@ -784,7 +803,9 @@ def validate_start(args):
             raise ValueError()
     except (ValueError, TypeError):
         raise ValueError("Celebration duration must be 1–300 seconds.")
-    if mode == "countdown":
+    if mode == "countdown" and any(args.get(key) for key in ("team_abbr", "sport", "league")):
+        validate_countdown_team(args.get("team_abbr", ""), args.get("sport", ""), args.get("league", ""))
+    elif mode == "countdown":
         try:
             datetime(2000, int(args["month"]), int(args["day"]), int(args["hour"]), int(args["minute"]))
         except (KeyError, ValueError, TypeError):
@@ -834,6 +855,7 @@ def index():
 @locked
 def start_app():
     global process
+    countdown_time = None
     args = request.get_json(silent=True)
     if not isinstance(args, dict):
         return jsonify(error="Expected a JSON object."), 400
@@ -904,7 +926,23 @@ def start_app():
             if event:
                 cmd += ["--event", event]
 
-            if month and day and hour and minute:
+            if team_abbr:
+                try:
+                    match = find_next_game(team_abbr, sport, league)
+                except requests.RequestException as error:
+                    return jsonify(error=f"Unable to check the ESPN schedule: {error}"), 502
+                except ValueError as error:
+                    return jsonify(error=str(error)), 400
+                if match is None:
+                    return jsonify(error=f"No upcoming game found for {team_abbr}."), 404
+                local_time, matchup = match
+                cmd += ["--countdown-at", str(int(local_time.timestamp()))]
+                countdown_time = local_time.isoformat(timespec="minutes")[:16]
+                if sport == "football":
+                    card = football_countdown_card(matchup, local_time, league, args.get("countdown_odds") == "1")
+                    if card:
+                        cmd += ["--countdown-matchup", json.dumps(card, separators=(",", ":"), ensure_ascii=True)]
+            elif month and day and hour and minute:
                 cmd += [
                     "--month", month,
                     "--day", day,
@@ -947,7 +985,7 @@ def start_app():
                 pass
         except OSError as error:
             return jsonify(running=False, error=f"Unable to start display: {error}"), 500
-    return jsonify(running=True)
+    return jsonify(running=True, countdown_time=countdown_time) if countdown_time else jsonify(running=True)
 
 
 @app.route("/stop", methods=["POST"])
@@ -1024,56 +1062,152 @@ def get_temperature():
         })
 
 
-def find_next_game(team_abbr, sport, league, timezone_name="US/Central"):
-    """
-    Find the earliest future game from ESPN's team schedule endpoint.
-    """
-    now_utc = datetime.now(timezone.utc)
-    local_timezone = pytz.timezone(timezone_name)
-    candidate_games = []
+def football_countdown_card(event, kickoff, league, show_odds):
+    competition = next(iter(event.get("competitions") or []), {})
+    card = {"neutral": competition.get("neutralSite") is True, "odds": ""}
 
-    for season in (now_utc.year, now_utc.year + 1):
-        url = (
-            f"https://site.api.espn.com/apis/site/v2/sports/"
-            f"{sport}/{league}/teams/{team_abbr}/schedule"
-        )
-
-        response = requests.get(
-            url,
-            params={"season": season},
-            timeout=10
-        )
-        response.raise_for_status()
-
-        schedule_data = response.json()
-
-        for event in schedule_data.get("events", []):
-            game_time = event.get("date")
-
-            if not game_time:
+    def fill_teams(source):
+        for competitor in source.get("competitors") or []:
+            side = competitor.get("homeAway")
+            team = competitor.get("team") or {}
+            abbr = team.get("abbreviation", "")
+            if side not in ("home", "away") or not isinstance(abbr, str) or not re.fullmatch(r"[A-Z0-9]{1,12}", abbr):
                 continue
-
-            try:
-                dt = datetime.fromisoformat(
-                    game_time.replace("Z", "+00:00")
-                )
-            except ValueError:
+            if card.setdefault(side, abbr) != abbr:
                 continue
+            for key, suffix in (("color", "color"), ("alternateColor", "alt_color")):
+                value = team.get(key)
+                if isinstance(value, str) and re.fullmatch(r"#?[A-Fa-f0-9]{6}", value):
+                    card.setdefault(f"{side}_{suffix}", value.lstrip("#"))
+            rank = (competitor.get("curatedRank") or {}).get("current", competitor.get("rank"))
+            if type(rank) is int and 0 < rank < 99:
+                card.setdefault(f"{side}_rank", rank)
+            records = competitor.get("records") or competitor.get("record") or []
+            if isinstance(records, dict):
+                records = records.get("items") or []
+            for record in records:
+                value = record.get("summary") or record.get("displayValue")
+                if record.get("type") == "total" and isinstance(value, str) and re.fullmatch(r"[0-9]{1,3}(?:-[0-9]{1,3}){1,2}", value):
+                    card.setdefault(f"{side}_record", value)
+                    break
 
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
+    def tv_network(*sources):
+        for source in sources:
+            for key in ("broadcasts", "geoBroadcasts"):
+                for broadcast in source.get(key) or []:
+                    kind = (broadcast.get("type") or {}).get("shortName", "")
+                    if kind and kind.upper() != "TV":
+                        continue
+                    media = (broadcast.get("media") or {}).get("shortName")
+                    for name in [media, *(broadcast.get("names") or [])]:
+                        if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9+ .&-]{1,16}", name):
+                            return name
+        return ""
 
-            if dt > now_utc:
-                candidate_games.append((dt, event))
-
-    if not candidate_games:
+    fill_teams(competition)
+    if "away" not in card or "home" not in card:
         return None
 
-    candidate_games.sort(key=lambda item: item[0])
-    game_time_utc, event = candidate_games[0]
-    local_time = game_time_utc.astimezone(local_timezone)
+    network = tv_network(competition)
+    lines = competition.get("odds") or []
+    event_id = str(event.get("id", ""))
+    if event_id.isdecimal() and (
+        not network or (show_odds and not lines)
+        or any(f"{side}_{field}" not in card for side in ("away", "home")
+               for field in ("record", "color", "alt_color"))
+    ):
+        try:
+            response = requests.get(f"https://site.api.espn.com/apis/site/v2/sports/football/{league}/summary",
+                                    params={"event": event_id}, timeout=5)
+            response.raise_for_status()
+            summary = response.json()
+            header = next(iter((summary.get("header") or {}).get("competitions") or []), {})
+            fill_teams(header)
+            network = network or tv_network(header, summary)
+            lines = [*lines, *(summary.get("pickcenter") or [])]
+        except (requests.RequestException, ValueError):
+            pass
+    kickoff_text = kickoff.strftime("%a ").upper() + kickoff.strftime("%I:%M %p").lstrip("0") + " CT"
+    card["kickoff"] = kickoff_text + " | " + (network or "TV TBD")
+    if not show_odds:
+        return card
+    card["odds"] = "ODDS TBD"
+    for line in lines:
+        total = line.get("overUnder")
+        spread = line.get("details", "")
+        parts = []
+        if isinstance(spread, str) and re.fullmatch(r"(?:[A-Za-z0-9 .-]{1,12} [+-]\d{1,2}(?:\.\d+)?|PK)", spread):
+            parts.append(spread)
+        if isinstance(total, (int, float)) and not isinstance(total, bool) and 0 < total < 200:
+            parts.append(f"O/U {total:g}")
+        if parts:
+            card["odds"] = " | ".join(parts)
+            break
+    return card
 
-    return local_time, event
+
+def validate_countdown_team(team_abbr, sport, league):
+    if COUNTDOWN_LEAGUES.get(league) != sport or not re.fullmatch(r"[A-Za-z0-9]{1,12}", team_abbr):
+        raise ValueError("Choose a valid team and league for the countdown.")
+
+
+def find_next_game(team_abbr, sport, league, timezone_name="US/Central"):
+    """Find the earliest upcoming game for the team's league-specific ESPN ID."""
+    validate_countdown_team(team_abbr, sport, league)
+    now_utc = datetime.now(timezone.utc)
+    local_timezone = pytz.timezone(timezone_name)
+    base = f"https://site.api.espn.com/apis/site/v2/sports/{sport}/{league}/teams"
+    index = requests.get(base, params={"limit": 1000}, timeout=10)
+    index.raise_for_status()
+    team_id = next((
+        str(team.get("id")) for sport_entry in index.json().get("sports", [])
+        for league_entry in sport_entry.get("leagues", [])
+        for entry in league_entry.get("teams", [])
+        if (team := entry.get("team", {})).get("abbreviation") == team_abbr.upper()
+        and str(team.get("id", "")).isdigit()
+    ), None)
+    if team_id is None:
+        return None
+
+    def upcoming(schedule):
+        candidates = []
+        for event in schedule.get("events", []):
+            game_time = event.get("date")
+            competition = next(iter(event.get("competitions") or []), {})
+            status = (competition.get("status") or event.get("status") or {}).get("type", {})
+            if status.get("state") not in (None, "pre") or status.get("name") in ("STATUS_CANCELED", "STATUS_POSTPONED"):
+                continue
+            try:
+                dt = datetime.fromisoformat((game_time or "").replace("Z", "+00:00"))
+            except (AttributeError, ValueError):
+                continue
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            if dt > now_utc:
+                candidates.append((dt, event, competition))
+        return candidates
+
+    url = f"{base}/{team_id}/schedule"
+    response = requests.get(url, timeout=10)
+    response.raise_for_status()
+    schedule = response.json()
+    candidates = upcoming(schedule)
+    if not candidates:
+        current_season = (schedule.get("season") or {}).get("year")
+        for season in (now_utc.year, now_utc.year + 1):
+            if season == current_season:
+                continue
+            response = requests.get(url, params={"season": season}, timeout=10)
+            if response.status_code in (400, 404):
+                continue
+            response.raise_for_status()
+            candidates.extend(upcoming(response.json()))
+    if not candidates:
+        return None
+    game_time, event, competition = min(candidates, key=lambda candidate: candidate[0])
+    if event.get("timeValid") is False or competition.get("timeValid") is False:
+        raise ValueError(f"The next game for {team_abbr.upper()} does not have a confirmed start time yet.")
+    return game_time.astimezone(local_timezone), event
 
 
 @app.route("/get_game_time", methods=["POST"])
@@ -1125,6 +1259,7 @@ def get_next_game_time():
             "day": local_time.day,
             "hour": local_time.hour,
             "minute": local_time.minute,
+            "countdown_time": local_time.isoformat(timespec="minutes")[:16],
             "event_id": event.get("id"),
             "event_name": event.get("name", ""),
             "short_name": event.get("shortName", "")
@@ -1135,6 +1270,8 @@ def get_next_game_time():
             "success": False,
             "error": f"Error contacting ESPN: {e}"
         }), 502
+    except ValueError as e:
+        return jsonify(success=False, error=str(e)), 400
 
     except Exception as e:
         return jsonify({

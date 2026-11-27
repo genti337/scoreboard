@@ -13,6 +13,10 @@ struct ScoringCelebration {
     std::string score_detail;
 };
 
+inline constexpr char interception_label[] = "INTERCEPTION!";
+inline constexpr char fumble_recovery_label[] = "FUMBLE RECOVERY!";
+inline constexpr char turnover_on_downs_label[] = "TURNOVER ON DOWNS!";
+
 inline std::string celebrationScoreDetail(const std::string& scoring_team, int points) {
     return points > 0 ? scoring_team + " +" + std::to_string(points) : "NO CHANGE";
 }
@@ -38,7 +42,8 @@ inline ScoringCelebration previewCelebration(const std::string& league,
         {"pat-good", "EXTRA POINT GOOD"},
         {"field-goal-missed", "FIELD GOAL MISSED"},
         {"field-goal-blocked", "FIELD GOAL BLOCKED"}, {"pat-missed", "PAT MISSED"},
-        {"pat-blocked", "PAT BLOCKED"}};
+        {"pat-blocked", "PAT BLOCKED"}, {"interception", interception_label},
+        {"fumble-recovery", fumble_recovery_label}, {"turnover-on-downs", turnover_on_downs_label}};
     const int points = kind == "touchdown" ? 6 : kind == "field-goal-good" ? 3 : kind == "pat-good" ? 1 : 0;
     return {team, league, labels.at(kind), abbreviation + " 23 - OPP 20",
             celebrationScoreDetail(abbreviation, points)};
@@ -46,8 +51,8 @@ inline ScoringCelebration previewCelebration(const std::string& league,
 
 class ScoringCelebrations {
     std::map<std::string, std::set<std::string>> seen;
-    std::map<std::string, std::set<std::string>> seen_attempts;
-    void ingestAttempts(const Competition& game, const nlohmann::json& summary,
+    std::map<std::string, std::set<std::string>> seen_drive_plays;
+    void ingestDrivePlays(const Competition& game, const nlohmann::json& summary,
                         const std::set<std::string>& selected) {
         if (!summary.contains("drives") || !summary["drives"].is_object()) return;
         const auto& drives = summary["drives"];
@@ -56,8 +61,13 @@ class ScoringCelebrations {
             drives["current"].contains("plays") && drives["current"]["plays"].is_array();
         if (!has_previous && !has_current) return;
         const auto key = game.league + ":" + game.event_id;
-        const bool baseline = !seen_attempts.count(key);
-        auto& ids = seen_attempts[key];
+        const bool baseline = !seen_drive_plays.count(key);
+        auto& ids = seen_drive_plays[key];
+        const auto team_id = [](const nlohmann::json& source) -> std::string {
+            if (!source.is_object() || !source.contains("team") || !source["team"].is_object()) return {};
+            const auto& team = source["team"];
+            return team.contains("id") && team["id"].is_string() ? team["id"].get<std::string>() : std::string{};
+        };
         auto readDrive = [&](const nlohmann::json& drive) {
             if (!drive.is_object() || !drive.contains("plays") || !drive["plays"].is_array()) return;
             for (const auto& play : drive["plays"]) {
@@ -82,32 +92,51 @@ class ScoringCelebrations {
                 const bool missed = text.find("missed") != std::string::npos ||
                                     text.find("no good") != std::string::npos ||
                                     text.find("failed") != std::string::npos;
-                if ((!field_goal && !pat) || (!blocked && !missed) ||
-                    text.find("no play") != std::string::npos ||
+                if (text.find("no play") != std::string::npos ||
                     text.find("nullified") != std::string::npos) continue;
-                // Prefer the offense at the start, including blocked kicks
-                // returned by the defense. Never infer the kicker from possession.
-                auto offense = play.value("start", nlohmann::json::object());
-                auto team = offense.is_object() ? offense.value("team", nlohmann::json::object()) : nlohmann::json::object();
-                if (!team.is_object() || !team.contains("id")) team = drive.value("team", nlohmann::json::object());
-                if (!team.is_object() || !team.contains("id")) team = play.value("team", nlohmann::json::object());
-                if (!team.is_object() || !team.contains("id") || !team["id"].is_string()) continue;
-                const auto team_id = team["id"].get<std::string>();
-                const Team* kicking_team = team_id == game.HomeTeam.team_id ? &game.HomeTeam :
-                                          team_id == game.AwayTeam.team_id ? &game.AwayTeam : nullptr;
-                if (!ids.insert(play["id"].get<std::string>()).second || baseline || !kicking_team ||
-                    !selected.count(game.league + ":" + kicking_team->abbr)) continue;
-                const std::string label = std::string(field_goal ? "FIELD GOAL " : "PAT ") +
-                                          (blocked ? "BLOCKED" : "MISSED");
+                const auto start = play.value("start", nlohmann::json::object());
+                const auto offense = team_id(start);
+                const auto receiving = team_id(play.value("end", nlohmann::json::object()));
+                std::string credited_id;
+                std::string label;
+                const bool possession_changed =
+                    (!offense.empty() && !receiving.empty() && game.HomeTeam.team_id != game.AwayTeam.team_id) &&
+                    ((offense == game.HomeTeam.team_id && receiving == game.AwayTeam.team_id) ||
+                     (offense == game.AwayTeam.team_id && receiving == game.HomeTeam.team_id));
+                // A return touchdown already has its own scoring celebration.
+                if (possession_changed && play.value("scoringPlay", nlohmann::json(false)) != true &&
+                    text.find("touchdown") == std::string::npos && text.find("overturned") == std::string::npos) {
+                    if (description.find("interception") != std::string::npos)
+                        label = interception_label;
+                    else if (description.find("fumble recovery") != std::string::npos ||
+                             (text.find("fumble") != std::string::npos && text.find("recovered by") != std::string::npos))
+                        label = fumble_recovery_label;
+                    else if (drive.value("result", std::string{}) == "DOWNS" &&
+                             start.is_object() && start.value("down", nlohmann::json{}) == 4)
+                        label = turnover_on_downs_label;
+                    if (!label.empty()) credited_id = receiving;
+                }
+                if (label.empty() && (field_goal || pat) && (blocked || missed)) {
+                    credited_id = offense;
+                    if (credited_id.empty()) credited_id = team_id(drive);
+                    if (credited_id.empty()) credited_id = team_id(play);
+                    label = std::string(field_goal ? "FIELD GOAL " : "PAT ") +
+                            (blocked ? "BLOCKED" : "MISSED");
+                }
+                if (credited_id.empty()) continue;
+                const Team* credited_team = credited_id == game.HomeTeam.team_id ? &game.HomeTeam :
+                                            credited_id == game.AwayTeam.team_id ? &game.AwayTeam : nullptr;
+                if (!ids.insert(play["id"].get<std::string>()).second || baseline || !credited_team ||
+                    !selected.count(game.league + ":" + credited_team->abbr)) continue;
                 int home = 0, away = 0;
                 try { home = std::stoi(game.HomeTeam.score); away = std::stoi(game.AwayTeam.score); }
                 catch (const std::exception&) { continue; }
                 if (play.contains("homeScore") && play["homeScore"].is_number_integer()) home = play["homeScore"].get<int>();
                 if (play.contains("awayScore") && play["awayScore"].is_number_integer()) away = play["awayScore"].get<int>();
-                pending.push_back({*kicking_team, game.league, label,
+                pending.push_back({*credited_team, game.league, label,
                     game.AwayTeam.abbr + " " + std::to_string(away) + " - " +
                     game.HomeTeam.abbr + " " + std::to_string(home),
-                    celebrationScoreDetail(kicking_team->abbr, 0)});
+                    celebrationScoreDetail(credited_team->abbr, 0)});
             }
         };
         if (has_previous) for (const auto& drive : drives["previous"]) readDrive(drive);
@@ -121,7 +150,7 @@ public:
                 const std::set<std::string>& selected) {
         if (!summary.is_object()) return;
         if (!summary.contains("scoringPlays") || !summary["scoringPlays"].is_array()) {
-            ingestAttempts(game, summary, selected);
+            ingestDrivePlays(game, summary, selected);
             return;
         }
         const auto key = game.league + ":" + game.event_id;
@@ -167,6 +196,6 @@ public:
             else if (kind == "extra-point") emit(":score", "EXTRA POINT GOOD", 1);
             else if (kind == "two-point-conversion") emit(":score", "2-POINT GOOD", 2);
         }
-        ingestAttempts(game, summary, selected);
+        ingestDrivePlays(game, summary, selected);
     }
 };

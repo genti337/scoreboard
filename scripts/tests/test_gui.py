@@ -1,4 +1,6 @@
 import importlib.util
+import json
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import signal
@@ -113,6 +115,77 @@ class ControllerTests(unittest.TestCase):
         self.assertTrue(self.client.get('/status', headers=self.headers).json['running'])
         child.poll.return_value = 1
         self.assertFalse(self.client.get('/status', headers=self.headers).json['running'])
+
+    def test_team_countdown_uses_fresh_absolute_game_time(self):
+        child = Mock()
+        child.wait.side_effect = subprocess.TimeoutExpired("display", .3)
+        kickoff = datetime(2027, 1, 2, 1, 30, tzinfo=timezone.utc)
+        with patch.object(self.gui, 'find_next_game', return_value=(kickoff, {})) as schedule, \
+             patch.object(self.gui.subprocess, 'Popen', return_value=child) as launch:
+            response = self.post('/start', {'mode': 'countdown', 'team_abbr': 'NEB',
+                                 'sport': 'baseball', 'league': 'college-baseball', 'month': '11'})
+            self.assertEqual(response.status_code, 200)
+            schedule.assert_called_once_with('NEB', 'baseball', 'college-baseball')
+            command = launch.call_args.args[0]
+            self.assertEqual(command[command.index('--countdown-at') + 1], str(int(kickoff.timestamp())))
+            self.assertNotIn('--month', command)
+
+    def test_football_countdown_passes_matchup_and_optional_odds(self):
+        game = {'id': '123', 'competitions': [{
+            'neutralSite': True, 'broadcasts': [{'type': {'shortName': 'TV'}, 'media': {'shortName': 'CBS'}}],
+            'competitors': [{'homeAway': 'away', 'team': {'abbreviation': 'NEB'}, 'curatedRank': {'current': 25}},
+                            {'homeAway': 'home', 'team': {'abbreviation': 'IOWA'}}],
+        }]}
+        summary = {'header': {'competitions': [{'competitors': [
+            {'homeAway': 'away', 'team': {'abbreviation': 'NEB', 'color': '#e31937', 'alternateColor': 'ffffff'},
+             'record': [{'type': 'total', 'summary': '7-4'}]},
+            {'homeAway': 'home', 'team': {'abbreviation': 'IOWA', 'color': 'bad', 'alternateColor': 'fcd116'}, 'rank': 13,
+             'record': [{'type': 'total', 'summary': '9-2'}]},
+        ]}]}, 'pickcenter': [{'details': 'IOWA -3.5', 'overUnder': 42.5}]}
+        kickoff = self.gui.pytz.timezone('US/Central').localize(datetime(2027, 1, 2, 11))
+        child = Mock()
+        child.wait.side_effect = subprocess.TimeoutExpired('display', .3)
+        with patch.object(self.gui, 'find_next_game', return_value=(kickoff, game)), \
+             patch.object(self.gui.requests, 'get') as get, \
+             patch.object(self.gui.subprocess, 'Popen', return_value=child) as launch:
+            args = {'mode': 'countdown', 'team_abbr': 'NEB', 'sport': 'football', 'league': 'college-football'}
+            get.return_value.json.return_value = summary
+            self.assertEqual(self.post('/start', args).status_code, 200)
+            get.assert_called_once()
+            command = launch.call_args.args[0]
+            card = json.loads(command[command.index('--countdown-matchup') + 1])
+            self.assertEqual(card, {'away': 'NEB', 'home': 'IOWA', 'neutral': True,
+                                    'kickoff': 'SAT 11:00 AM CT | CBS', 'odds': '',
+                                    'away_rank': 25, 'home_rank': 13,
+                                    'away_record': '7-4', 'home_record': '9-2',
+                                    'away_color': 'e31937', 'away_alt_color': 'ffffff',
+                                    'home_alt_color': 'fcd116'})
+            self.gui.process = None
+            self.assertEqual(self.post('/start', dict(args, countdown_odds='1')).status_code, 200)
+            command = launch.call_args.args[0]
+            card = json.loads(command[command.index('--countdown-matchup') + 1])
+            self.assertEqual(card['odds'], 'IOWA -3.5 | O/U 42.5')
+
+    def test_next_game_resolves_team_id_and_skips_inactive_games(self):
+        def response(payload):
+            return Mock(status_code=200, **{'json.return_value': payload})
+        index = {'sports': [{'leagues': [{'teams': [{'team': {'id': '99', 'abbreviation': 'NEB'}}]}]}]}
+        events = [
+            {'id': 'later', 'date': '2027-02-17T01:00Z'},
+            {'id': 'canceled', 'date': '2027-02-13T01:00Z',
+             'status': {'type': {'state': 'pre', 'name': 'STATUS_CANCELED'}}},
+            {'id': 'next', 'date': '2027-02-15T01:00Z'},
+        ]
+        with patch.object(self.gui, 'datetime', wraps=datetime) as clock, \
+             patch.object(self.gui.requests, 'get', side_effect=[
+                 response(index), response({'season': {'year': 2026}}), response({'events': events})
+             ]) as get:
+            clock.now.return_value = datetime(2026, 12, 31, tzinfo=timezone.utc)
+            kickoff, event = self.gui.find_next_game('NEB', 'baseball', 'college-baseball')
+        self.assertEqual(event['id'], 'next')
+        self.assertEqual(kickoff.isoformat(), '2027-02-14T19:00:00-06:00')
+        self.assertTrue(get.call_args.args[0].endswith('/teams/99/schedule'))
+        self.assertEqual(get.call_args.kwargs['params'], {'season': 2027})
 
     def test_modes_build_expected_arguments(self):
         cases = [

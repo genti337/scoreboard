@@ -169,6 +169,38 @@ int main() {
         tracker.ingest(game, summary, selected);
         assert(tracker.pending.size() == 2);
     }
+    {
+        ScoringCelebrations tracker;
+        auto game = fixture("football", "in");
+        game.event_id = "turnovers";
+        const std::set<std::string> selected{"test:HOM"};
+        auto play = [](const char* id, const char* kind, const char* text, const char* receiving) {
+            return json{{"id", id}, {"type", {{"text", kind}}}, {"text", text},
+                        {"start", {{"down", 4}, {"team", {{"id", "2"}}}}},
+                        {"end", {{"team", {{"id", receiving}}}}}};
+        };
+        json summary = {{"drives", {{"current", {{"plays", json::array({
+            play("old", "Interception", "Pass intercepted", "1")
+        })}}}}}};
+        tracker.ingest(game, summary, selected);
+        assert(tracker.pending.empty());
+        auto& drive = summary["drives"]["current"];
+        auto& plays = drive["plays"];
+        plays.push_back(play("pick", "Pass Interception Return", "Pass intercepted", "1"));
+        plays.push_back(play("same-team", "Fumble Recovery (Own)", "Fumbles, recovered by AWY", "2"));
+        plays.push_back(play("strip", "Sack", "Fumbles, recovered by HOM", "1"));
+        plays.push_back(play("penalty", "Interception", "Interception, penalty, No Play", "1"));
+        plays.push_back(play("pick-six", "Interception Return Touchdown", "Interception, touchdown", "1"));
+        tracker.ingest(game, summary, selected);
+        assert(tracker.pending.size() == 2);
+        assert(tracker.pending[0].label == interception_label && tracker.pending[0].team.abbr == "HOM");
+        assert(tracker.pending[1].label == fumble_recovery_label && tracker.pending[1].team.abbr == "HOM");
+        drive["result"] = "DOWNS";
+        plays.push_back(play("downs", "Pass Incompletion", "Pass incomplete", "1"));
+        tracker.ingest(game, summary, selected);
+        tracker.ingest(game, summary, selected);
+        assert(tracker.pending.size() == 3 && tracker.pending.back().label == turnover_on_downs_label);
+    }
     ESPNParser parser;
     {
         const auto standings = json::parse(R"({"children":[{"standings":{"entries":[
@@ -529,6 +561,12 @@ int main() {
         const auto& frame = rgb_matrix::g_emulator_pixels;
         return frame[pixel] == r && frame[pixel + 1] == g && frame[pixel + 2] == b;
     };
+    auto turnover = field_goal;
+    turnover.label = interception_label;
+    display.drawCelebration(turnover, assets, 0);
+    assert(pixel_is(23, 16, 255, 255, 255));
+    display.drawCelebration(turnover, assets, 240);
+    assert(pixel_is(23, 16, 0, 0, 0) && pixel_is(25, 16, 255, 255, 255));
     Magick::Image alternate_logo(Magick::Geometry(12, 16), Magick::Color("cyan"));
     alternate_logo.write(assets + "test/HOM-42.bmp");
     auto shared_abbreviation = field_goal;

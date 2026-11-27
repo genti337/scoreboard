@@ -646,10 +646,12 @@ void SportsDisplay::drawCelebration(const ScoringCelebration& event, const std::
     const std::string logo = teamLogoPath(images_dir, event.league, event.team);
     const int logo_width = cachedImage(logo).width;
     const bool field_goal_good = event.label == "FIELD GOAL GOOD";
+    const bool turnover = event.label == interception_label || event.label == fumble_recovery_label ||
+                          event.label == turnover_on_downs_label;
     const auto kick_duration = std::min(1500LL, duration_ms / 2);
     const bool show_kick = field_goal_good && elapsed_ms < kick_duration;
     if (!show_kick && (event.label == "TOUCHDOWN!" || field_goal_good ||
-        event.label == "EXTRA POINT GOOD")) {
+        event.label == "EXTRA POINT GOOD" || turnover)) {
         // Deterministic particles move with elapsed time, independent of frame rate.
         const auto alternate = event.team.alt_color.empty() ? color : colorFromHex(event.team.alt_color);
         const int text_left = logo_width + 28;
@@ -712,6 +714,19 @@ void SportsDisplay::drawCelebration(const ScoringCelebration& event, const std::
     const bool no_good = event.label.find("MISSED") != std::string::npos ||
                          event.label.find("BLOCKED") != std::string::npos ||
                          event.label.find("NO GOOD") != std::string::npos;
+    if (turnover) {
+        // Slide two possession arrows inward without moving the event text.
+        const int advance = 1 + (elapsed_ms / 120) % 5;
+        for (int x = 0; x < 12; ++x) {
+            const int half_height = x < 6 ? 1 : 11 - x;
+            for (int y = 16 - half_height; y <= 16 + half_height; ++y) {
+                canvas->SetPixel(left + advance + x, y, 255, 255, 255);
+                canvas->SetPixel(right - 1 - advance - x, y, 255, 255, 255);
+            }
+        }
+        left += 18;
+        right -= 18;
+    }
     if (event.label == "TOUCHDOWN!" || field_goal_good ||
         event.label == "EXTRA POINT GOOD" || no_good) {
         // 13 x 25 pixel official: raised arms, white cap, striped shirt,

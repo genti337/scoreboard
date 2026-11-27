@@ -19,6 +19,7 @@
 #include <unordered_map>
 #include <ctime>
 #include <chrono>
+#include <limits>
 #include "led-matrix.h"
 
 
@@ -34,6 +35,7 @@ int day = 1;
 int hour = 0;
 int minute = 0;
 std::string event_name = "";
+std::time_t countdown_at = 0;
 
 // C++17-safe alias for days
 using days = std::chrono::duration<long long, std::ratio<86400>>;
@@ -461,7 +463,7 @@ void display_loop(std::atomic<bool>& running,
                 weather_display.draw_weather_text("Fetching Weather Data!");
             }
         } else if (active_display == "countdown") {
-    	    countdown_display.render(month, day, hour, minute, event_name);
+            countdown_display.render(month, day, hour, minute, event_name, countdown_at);
 //            std::this_thread::sleep_for(std::chrono::seconds(1));  // Update every second
         } else if (active_display == "rankings") {
             display.render_rankings(rankings, "../images/", scroll_pixels);
@@ -521,6 +523,7 @@ int main(int argc, char* argv[]) {
     std::string countdown_sport = "";
     std::string countdown_league = "";
     std::string countdown_team = "";
+    FootballCountdownMatchup countdown_matchup;
 
     std::set<std::string> celebration_teams;
     int celebration_seconds = 30;
@@ -560,6 +563,50 @@ int main(int argc, char* argv[]) {
            countdown_league = argv[++i];
        } else if (arg == "--countdown_team") {
            countdown_team = argv[++i];
+       } else if (arg == "--countdown-matchup") {
+           try {
+               if (i + 1 >= argc) throw std::invalid_argument("missing matchup");
+               const auto details = json::parse(argv[++i]);
+               countdown_matchup.away = details.at("away").get<std::string>();
+               countdown_matchup.home = details.at("home").get<std::string>();
+               countdown_matchup.neutral = details.value("neutral", false);
+               countdown_matchup.kickoff = details.value("kickoff", "");
+               countdown_matchup.odds = details.value("odds", "");
+               countdown_matchup.away_rank = details.value("away_rank", 0);
+               countdown_matchup.home_rank = details.value("home_rank", 0);
+               countdown_matchup.away_record = details.value("away_record", "");
+               countdown_matchup.home_record = details.value("home_record", "");
+               auto read_color = [&](const char* key) {
+                   const auto value = details.value(key, "");
+                   return value.size() == 6 && value.find_first_not_of("0123456789ABCDEFabcdef") == std::string::npos
+                       ? value : std::string{};
+               };
+               countdown_matchup.away_color = read_color("away_color");
+               countdown_matchup.away_alt_color = read_color("away_alt_color");
+               countdown_matchup.home_color = read_color("home_color");
+               countdown_matchup.home_alt_color = read_color("home_alt_color");
+               for (const auto& abbr : {countdown_matchup.away, countdown_matchup.home}) {
+                   if (abbr.empty() || abbr.size() > 12 || abbr.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != std::string::npos)
+                       throw std::invalid_argument("invalid team abbreviation");
+               }
+           } catch (const std::exception&) {
+               std::cerr << "--countdown-matchup requires valid football matchup details\n";
+               return 1;
+           }
+       } else if (arg == "--countdown-at") {
+           try {
+               if (i + 1 >= argc) throw std::invalid_argument("missing timestamp");
+               const std::string value = argv[++i];
+               size_t parsed = 0;
+               const auto timestamp = std::stoll(value, &parsed);
+               if (parsed != value.size() || timestamp <= 0 || timestamp > 253402300799LL ||
+                   timestamp > std::numeric_limits<std::time_t>::max())
+                   throw std::invalid_argument("invalid timestamp");
+               countdown_at = static_cast<std::time_t>(timestamp);
+           } catch (const std::exception&) {
+               std::cerr << "--countdown-at requires a Unix timestamp in seconds\n";
+               return 1;
+           }
        } else if (arg == "--month") {
            month = std::stoi(argv[++i]);
        } else if (arg == "--day") {
@@ -647,6 +694,7 @@ int main(int argc, char* argv[]) {
     WeatherDisplay weather_display(32, 64, 5, "adafruit-hat", active_display == "weather");
     CountdownDisplay countdown_display(32, 64, 5, "adafruit-hat", active_display == "countdown");
     countdown_display.set_sport(countdown_sport, countdown_league, countdown_team);
+    countdown_display.set_matchup(std::move(countdown_matchup));
     DisplayData shared_data;
     int weather_index = 0;
     std::vector<Team> rankings;
