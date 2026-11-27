@@ -28,7 +28,7 @@ CountdownDisplay::CountdownDisplay(int rows, int cols, int chain_length, const s
 CountdownDisplay::~CountdownDisplay() {
 }
 
-void CountdownDisplay::set_matchup(FootballCountdownMatchup details) {
+void CountdownDisplay::set_matchup(CountdownMatchup details) {
     matchup = std::move(details);
     matchup_started = std::chrono::steady_clock::now();
 }
@@ -124,7 +124,9 @@ void CountdownDisplay::draw_matchup(std::time_t now, std::time_t target_time) {
     draw_text(title_font, matchup.home, separator_x + getTextWidth(title_font, separator), 10,
               team_text_color(matchup.home_color, matchup.home_alt_color));
     if (now >= target_time) {
-        center_text(countdown_font, "KICKOFF", left, right, 24, blue);
+        const auto label = sport == "football" ? "KICKOFF" : sport == "basketball" ? "TIPOFF" :
+                           sport == "baseball" ? "FIRST PITCH" : sport == "volleyball" ? "FIRST SERVE" : "GAME TIME";
+        center_text(countdown_font, label, left, right, 24, blue);
     } else {
         const auto countdown = time_until(target_time, now);
         std::ostringstream timer;
@@ -151,7 +153,7 @@ void CountdownDisplay::render(int month, int day, int hour, int minute, std::str
     // Clear the Canvas for Update
     canvas->Clear();
 
-    if (target_time && sport == "football" && !matchup.away.empty() && !matchup.home.empty()) {
+    if (target_time && !matchup.away.empty() && !matchup.home.empty()) {
         draw_matchup(std::time(nullptr), target_time);
         canvas = matrix->SwapOnVSync(canvas);
         return;

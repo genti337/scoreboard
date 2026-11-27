@@ -30,6 +30,13 @@ COUNTDOWN_LEAGUES = {
     "nba": "basketball", "mens-college-basketball": "basketball",
     "womens-college-volleyball": "volleyball", "mens-college-volleyball": "volleyball",
 }
+COUNTDOWN_LABELS = {
+    "nfl": "NFL football", "college-football": "College football",
+    "nba": "NBA basketball", "mens-college-basketball": "Men's college basketball",
+    "mlb": "MLB baseball", "college-baseball": "College baseball",
+    "womens-college-volleyball": "Women's college volleyball",
+    "mens-college-volleyball": "Men's college volleyball",
+}
 
 
 @app.before_request
@@ -70,7 +77,7 @@ HTML = """
     button { font-size: 20px; padding: 10px 40px; margin: 20px; }
     .section-label { font-size: 20px; font-weight: bold; margin-top: 20px; }
     .checkbox-group label { font-size: 18px; display: block; margin: 4px 0; }
-    input[type="text"], input[type="datetime-local"], select {
+    input[type="text"], input[type="datetime-local"], #countdown-team-search, select {
       font-size: 18px; padding: 6px; width: 80%;
     }
     .team-picker { max-width: 620px; margin: 16px auto; padding: 18px; text-align: left; background: #f5f7fa; border: 1px solid #dbe1e8; border-radius: 14px; }
@@ -229,14 +236,21 @@ HTML = """
 
     <br><br>
 
-    <label for="gameday-preset">Gameday Preset:</label>
-    <select id="gameday-preset" onchange="setGamedayCountdown()">
-      <option value="">-- Select Team --</option>
-      <option value="nebraska|NEB|football|college-football">🏈 Nebraska (NCAAF)</option>
-      <option value="notre dame|ND|football|college-football">🏈 Notre Dame (NCAAF)</option>
-      <option value="cowboys|DAL|football|nfl">🏈 Dallas Cowboys (NFL)</option>
-      <option value="nebraska|NEB|baseball|college-baseball">⚾ Nebraska (College baseball)</option>
-      <option value="astros|HOU|baseball|mlb">⚾ Astros (MLB)</option>
+    <label for="countdown-league">Sport</label>
+    <select id="countdown-league" onchange="loadCountdownTeams()">
+      <option value="">Select a sport</option>
+      {% for league, label in countdown_labels.items() %}
+      <option value="{{ league }}" data-sport="{{ countdown_leagues[league] }}">{{ label }}</option>
+      {% endfor %}
+    </select>
+    <br>
+    <div>
+      <input type="search" id="countdown-team-search" aria-label="Filter teams"
+             placeholder="Search by team name or abbreviation" oninput="renderCountdownTeamOptions()" disabled>
+    </div>
+    <label for="countdown-team-picker">Team</label>
+    <select id="countdown-team-picker" onchange="setGamedayCountdown()" disabled>
+      <option value="">Select a sport first</option>
     </select>
 
     <br><br>
@@ -255,11 +269,6 @@ HTML = """
   <script>
     let running = false;
     let cityList = [];
-
-    let countdown_sport = "";
-    let countdown_league = "";
-    let countdown_team = "";
-    let countdown_abbr = "";
 
     const csrfToken = {{ csrf_token | tojson }};
     let busy = false;
@@ -360,10 +369,13 @@ HTML = """
       const fields = {};
       document.querySelectorAll("input[id], select[id]").forEach(el => {
         // Celebration checkboxes default to unchecked when the page loads.
-        if (el.id === "city-input" || (el.hasAttribute("data-celebration") && !el.checked)) return;
+        if (el.id === "city-input" || el.id === "countdown-team-search" ||
+            (el.hasAttribute("data-celebration") && !el.checked)) return;
         fields[el.id] = el.type === "checkbox" ? el.checked : el.value;
       });
-      return {fields, cities: cityList, countdown: [countdown_sport, countdown_league, countdown_team, countdown_abbr]};
+      const selection = selectedGamedayTeam();
+      const countdown = selection ? [selection.sport, selection.league, selection.team, selection.abbr] : ["", "", "", ""];
+      return {fields, cities: cityList, countdown};
     }
     async function saveSettings() {
       await api("/settings", {method: "POST", body: JSON.stringify(collectSettings())});
@@ -471,14 +483,16 @@ HTML = """
         if (mode === "countdown") {
           const event = document.getElementById("countdown-event").value.trim();
           const datetime = document.getElementById("countdown-datetime").value;
-          const preset = document.getElementById("gameday-preset").value;
+          const selection = selectedGamedayTeam();
           countdownArgs = "&event=" + encodeURIComponent(event);
 
-          if (preset) {
-            const [, abbr, sport, league] = preset.split("|");
-            countdownArgs += "&" + new URLSearchParams({sport, league, team_abbr: abbr});
+          if (selection) {
+            const {abbr, id, sport, league} = selection;
+            countdownArgs += "&" + new URLSearchParams({sport, league, team_abbr: abbr, team_id: id});
             if (sport === "football" && document.getElementById("countdown-odds").checked)
               countdownArgs += "&countdown_odds=1";
+          } else if (document.getElementById("countdown-league").value) {
+            throw new Error("Select a team for the countdown.");
           } else if (datetime) {
             const dt = new Date(datetime);
             const month = dt.getMonth() + 1;
@@ -627,8 +641,8 @@ HTML = """
       }
 
       if (targetDate) {
-        document.getElementById("gameday-preset").value = "";
-        setGamedayCountdown();
+        document.getElementById("countdown-league").value = "";
+        loadCountdownTeams();
         datetimeInput.value = toLocalIsoString(targetDate);
         eventInput.value = eventName;
         queueSave();
@@ -655,61 +669,91 @@ HTML = """
     }
 
     let gamedayRequest = 0;
-    async function setGamedayCountdown() {
-      const requestId = ++gamedayRequest;
-      const input = document.getElementById("gameday-preset").value;
-      const eventInput = document.getElementById("countdown-event");
-      const datetimeInput = document.getElementById("countdown-datetime");
-      datetimeInput.readOnly = Boolean(input);
-      document.getElementById("countdown-odds-option").classList.toggle("hidden", input.split("|")[2] !== "football");
+    const countdownTeamLists = new Map();
 
-      if (!input) {
-        countdown_sport = "";
-        countdown_league = "";
-        countdown_team = "";
-        countdown_abbr = "";
-        return;
+    function selectedGamedayTeam() {
+      const league = document.getElementById("countdown-league");
+      const picker = document.getElementById("countdown-team-picker");
+      const option = picker.selectedOptions[0];
+      if (!league.value || !option?.value) return null;
+      return {league: league.value, sport: league.selectedOptions[0].dataset.sport,
+              id: option.value, abbr: option.dataset.abbr, team: option.textContent};
+    }
+
+    function renderCountdownTeamOptions(selectedId) {
+      const league = document.getElementById("countdown-league").value;
+      const picker = document.getElementById("countdown-team-picker");
+      const search = document.getElementById("countdown-team-search");
+      const teams = countdownTeamLists.get(league) || [];
+      const words = search.value.toLowerCase().trim().split(/\\s+/);
+      const keepId = selectedId ?? picker.value;
+      const filtered = teams.filter(team => {
+        const text = (team.name + " " + team.abbr).toLowerCase();
+        return words.every(word => text.includes(word));
+      });
+      picker.replaceChildren(new Option(filtered.length ? "Select a team" :
+        (teams.length ? "No matching teams" : "No teams available"), ""));
+      const selected = teams.find(team => team.id === keepId);
+      if (selected && !filtered.includes(selected)) filtered.unshift(selected);
+      for (const team of filtered) {
+        const option = new Option(team.name, team.id);
+        option.dataset.abbr = team.abbr;
+        picker.add(option);
       }
+      picker.value = keepId;
+      if (!picker.value) picker.selectedIndex = 0;
+      picker.disabled = picker.options.length === 1;
+      search.disabled = !teams.length;
+    }
 
-      const [team, abbr, sport, league] = input.split('|');
-      document.getElementById("holiday-preset").value = "";
-
-      countdown_sport = sport;
-      countdown_league = league;
-      countdown_team = team;
-      countdown_abbr = abbr;
-
-      const eventName =
-        team.charAt(0).toUpperCase() +
-        team.slice(1) +
-        " Gameday!";
-
-      eventInput.value = eventName;
-      datetimeInput.value = "";
+    async function loadCountdownTeams(saved = null) {
+      const requestId = ++gamedayRequest;
+      const league = document.getElementById("countdown-league").value;
+      const picker = document.getElementById("countdown-team-picker");
+      const search = document.getElementById("countdown-team-search");
+      const datetimeInput = document.getElementById("countdown-datetime");
+      picker.disabled = true;
+      search.disabled = true;
+      search.value = "";
+      picker.replaceChildren(new Option(league ? "Loading teams..." : "Select a sport first", ""));
+      datetimeInput.readOnly = Boolean(league);
+      document.getElementById("countdown-odds-option").classList.add("hidden");
+      if (!league) return;
+      if (!saved) datetimeInput.value = "";
 
       try {
-        const data = await api('/get_game_time', {
-          method: 'POST',
-          body: JSON.stringify({
-            team: team,
-            abbr: abbr,
-            sport: sport,
-            league: league
-          })
-        });
+        const teams = countdownTeamLists.get(league) || (await api("/countdown-teams/" + encodeURIComponent(league))).teams;
+        countdownTeamLists.set(league, teams);
+        if (requestId !== gamedayRequest) return;
+        const team = saved?.id ? teams.find(team => team.id === saved.id) :
+          teams.find(team => team.abbr === saved?.abbr);
+        renderCountdownTeamOptions(team?.id || "");
+        document.getElementById("countdown-odds-option").classList.toggle("hidden", selectedGamedayTeam()?.sport !== "football");
+      } catch (error) {
+        if (requestId !== gamedayRequest) return;
+        picker.replaceChildren(new Option("Unable to load teams", ""));
+        document.getElementById("status").textContent = error.message;
+      }
+    }
 
-        if (!data.success) {
-          throw new Error(data.error || "Unable to find upcoming game.");
-        }
+    async function setGamedayCountdown() {
+      const requestId = ++gamedayRequest;
+      const selection = selectedGamedayTeam();
+      const datetimeInput = document.getElementById("countdown-datetime");
+      datetimeInput.value = "";
+      document.getElementById("countdown-odds-option").classList.toggle("hidden", selection?.sport !== "football");
+      if (!selection) return;
 
+      document.getElementById("holiday-preset").value = "";
+      const displayName = selection.team.length > 24 ? selection.abbr : selection.team;
+      document.getElementById("countdown-event").value = displayName + " Gameday!";
+      try {
+        const data = await api("/get_game_time", {method: "POST", body: JSON.stringify(selection)});
         if (requestId !== gamedayRequest) return;
         datetimeInput.value = data.countdown_time;
         queueSave();
-
       } catch (error) {
         if (requestId !== gamedayRequest) return;
-        console.error("Error getting game time:", error);
-        datetimeInput.value = "";
         alert(error.message);
       }
     }
@@ -732,16 +776,20 @@ HTML = """
         restore();
         renderCelebrationTeams();
         cityList = settings.cities || [];
-        [countdown_sport, countdown_league, countdown_team, countdown_abbr] = settings.countdown || ["", "", "", ""];
-        const gameday = document.getElementById("gameday-preset").value;
-        document.getElementById("countdown-datetime").readOnly = Boolean(gameday);
-        document.getElementById("countdown-odds-option").classList.toggle("hidden", gameday.split("|")[2] !== "football");
+        const [, savedLeague, , savedAbbr] = settings.countdown || [];
+        const league = document.getElementById("countdown-league");
+        if (!fields["countdown-league"] && savedLeague) league.value = savedLeague;
+        if (league.value)
+          await loadCountdownTeams({id: fields["countdown-team-picker"], abbr: savedAbbr});
         updateCityListDisplay();
       } catch (error) {
         document.getElementById("status").textContent = error.message;
       }
-      document.addEventListener("change", queueSave);
-      document.addEventListener("input", queueSave);
+      const queueFieldSave = event => {
+        if (event.target.id !== "countdown-team-search") queueSave();
+      };
+      document.addEventListener("change", queueFieldSave);
+      document.addEventListener("input", queueFieldSave);
       await refreshStatus();
       setInterval(refreshStatus, 3000);
     };
@@ -804,7 +852,8 @@ def validate_start(args):
     except (ValueError, TypeError):
         raise ValueError("Celebration duration must be 1–300 seconds.")
     if mode == "countdown" and any(args.get(key) for key in ("team_abbr", "sport", "league")):
-        validate_countdown_team(args.get("team_abbr", ""), args.get("sport", ""), args.get("league", ""))
+        validate_countdown_team(args.get("team_abbr", ""), args.get("sport", ""), args.get("league", ""),
+                                args.get("team_id", ""))
     elif mode == "countdown":
         try:
             datetime(2000, int(args["month"]), int(args["day"]), int(args["hour"]), int(args["minute"]))
@@ -848,7 +897,19 @@ def celebration_catalog():
 
 @app.route("/")
 def index():
-    return render_template_string(HTML, csrf_token=CSRF_TOKEN, celebration_catalog=celebration_catalog())
+    return render_template_string(HTML, csrf_token=CSRF_TOKEN, celebration_catalog=celebration_catalog(),
+                                  countdown_labels=COUNTDOWN_LABELS, countdown_leagues=COUNTDOWN_LEAGUES)
+
+
+@app.route("/countdown-teams/<league>")
+def countdown_teams(league):
+    if league not in COUNTDOWN_LEAGUES:
+        return jsonify(error="Choose a valid countdown sport."), 400
+    try:
+        teams = fetch_countdown_teams(COUNTDOWN_LEAGUES[league], league)
+        return jsonify(teams=sorted(teams, key=lambda team: (team["name"].casefold(), team["id"])))
+    except requests.RequestException:
+        return jsonify(error="Unable to load teams from ESPN. Try selecting the sport again."), 502
 
 
 @app.route("/start", methods=["POST"])
@@ -928,7 +989,9 @@ def start_app():
 
             if team_abbr:
                 try:
-                    match = find_next_game(team_abbr, sport, league)
+                    team_id = args.get("team_id")
+                    selection = {"team_id": team_id} if team_id else {}
+                    match = find_next_game(team_abbr, sport, league, **selection)
                 except requests.RequestException as error:
                     return jsonify(error=f"Unable to check the ESPN schedule: {error}"), 502
                 except ValueError as error:
@@ -938,10 +1001,10 @@ def start_app():
                 local_time, matchup = match
                 cmd += ["--countdown-at", str(int(local_time.timestamp()))]
                 countdown_time = local_time.isoformat(timespec="minutes")[:16]
-                if sport == "football":
-                    card = football_countdown_card(matchup, local_time, league, args.get("countdown_odds") == "1")
-                    if card:
-                        cmd += ["--countdown-matchup", json.dumps(card, separators=(",", ":"), ensure_ascii=True)]
+                card = countdown_matchup_card(matchup, local_time, sport, league,
+                                             sport == "football" and args.get("countdown_odds") == "1")
+                if card:
+                    cmd += ["--countdown-matchup", json.dumps(card, separators=(",", ":"), ensure_ascii=True)]
             elif month and day and hour and minute:
                 cmd += [
                     "--month", month,
@@ -1062,7 +1125,7 @@ def get_temperature():
         })
 
 
-def football_countdown_card(event, kickoff, league, show_odds):
+def countdown_matchup_card(event, start_time, sport, league, show_odds):
     competition = next(iter(event.get("competitions") or []), {})
     card = {"neutral": competition.get("neutralSite") is True, "odds": ""}
 
@@ -1117,7 +1180,7 @@ def football_countdown_card(event, kickoff, league, show_odds):
                for field in ("record", "color", "alt_color"))
     ):
         try:
-            response = requests.get(f"https://site.api.espn.com/apis/site/v2/sports/football/{league}/summary",
+            response = requests.get(f"https://site.api.espn.com/apis/site/v2/sports/{sport}/{league}/summary",
                                     params={"event": event_id}, timeout=5)
             response.raise_for_status()
             summary = response.json()
@@ -1127,8 +1190,8 @@ def football_countdown_card(event, kickoff, league, show_odds):
             lines = [*lines, *(summary.get("pickcenter") or [])]
         except (requests.RequestException, ValueError):
             pass
-    kickoff_text = kickoff.strftime("%a ").upper() + kickoff.strftime("%I:%M %p").lstrip("0") + " CT"
-    card["kickoff"] = kickoff_text + " | " + (network or "TV TBD")
+    start_text = start_time.strftime("%a ").upper() + start_time.strftime("%I:%M %p").lstrip("0") + " CT"
+    card["kickoff"] = start_text + " | " + (network or "TV TBD")
     if not show_odds:
         return card
     card["odds"] = "ODDS TBD"
@@ -1146,28 +1209,41 @@ def football_countdown_card(event, kickoff, league, show_odds):
     return card
 
 
-def validate_countdown_team(team_abbr, sport, league):
-    if COUNTDOWN_LEAGUES.get(league) != sport or not re.fullmatch(r"[A-Za-z0-9]{1,12}", team_abbr):
+def validate_countdown_team(team_abbr, sport, league, team_id=""):
+    if (league not in COUNTDOWN_LEAGUES or COUNTDOWN_LEAGUES[league] != sport
+            or not re.fullmatch(r"[A-Za-z0-9]{1,12}", team_abbr)
+            or (team_id and not re.fullmatch(r"[0-9]{1,12}", team_id))):
         raise ValueError("Choose a valid team and league for the countdown.")
 
 
-def find_next_game(team_abbr, sport, league, timezone_name="US/Central"):
-    """Find the earliest upcoming game for the team's league-specific ESPN ID."""
-    validate_countdown_team(team_abbr, sport, league)
-    now_utc = datetime.now(timezone.utc)
-    local_timezone = pytz.timezone(timezone_name)
+def fetch_countdown_teams(sport, league):
     base = f"https://site.api.espn.com/apis/site/v2/sports/{sport}/{league}/teams"
     index = requests.get(base, params={"limit": 1000}, timeout=10)
     index.raise_for_status()
-    team_id = next((
-        str(team.get("id")) for sport_entry in index.json().get("sports", [])
-        for league_entry in sport_entry.get("leagues", [])
-        for entry in league_entry.get("teams", [])
-        if (team := entry.get("team", {})).get("abbreviation") == team_abbr.upper()
-        and str(team.get("id", "")).isdigit()
-    ), None)
-    if team_id is None:
+    teams = {}
+    for sport_entry in index.json().get("sports", []):
+        for league_entry in sport_entry.get("leagues", []):
+            for entry in league_entry.get("teams", []):
+                team = entry.get("team") or {}
+                abbr = str(team.get("abbreviation", "")).upper()
+                team_id = str(team.get("id", ""))
+                if abbr != "TBD" and re.fullmatch(r"[A-Z0-9]{1,12}", abbr) and re.fullmatch(r"[0-9]{1,12}", team_id):
+                    name = team.get("displayName") or team.get("shortDisplayName") or abbr
+                    teams.setdefault(team_id, {"id": team_id, "abbr": abbr, "name": name})
+    return list(teams.values())
+
+
+def find_next_game(team_abbr, sport, league, timezone_name="US/Central", *, team_id=""):
+    """Find the earliest upcoming game for the team's league-specific ESPN ID."""
+    validate_countdown_team(team_abbr, sport, league, team_id)
+    now_utc = datetime.now(timezone.utc)
+    local_timezone = pytz.timezone(timezone_name)
+    teams = fetch_countdown_teams(sport, league)
+    selected = next((team for team in teams if team["abbr"] == team_abbr.upper()
+                     and (not team_id or team["id"] == team_id)), None)
+    if selected is None:
         return None
+    base = f"https://site.api.espn.com/apis/site/v2/sports/{sport}/{league}/teams"
 
     def upcoming(schedule):
         candidates = []
@@ -1187,7 +1263,7 @@ def find_next_game(team_abbr, sport, league, timezone_name="US/Central"):
                 candidates.append((dt, event, competition))
         return candidates
 
-    url = f"{base}/{team_id}/schedule"
+    url = f"{base}/{selected['id']}/schedule"
     response = requests.get(url, timeout=10)
     response.raise_for_status()
     schedule = response.json()
@@ -1217,6 +1293,7 @@ def get_next_game_time():
 
         team_name = str(data.get("team", "")).strip()
         team_abbr = str(data.get("abbr", "")).strip()
+        team_id = str(data.get("id", "")).strip()
         sport = str(data.get("sport", "")).strip()
         league = str(data.get("league", "")).strip()
 
@@ -1241,7 +1318,8 @@ def get_next_game_time():
         result = find_next_game(
             team_abbr,
             sport,
-            league
+            league,
+            team_id=team_id,
         )
 
         if result is None:

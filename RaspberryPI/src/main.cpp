@@ -523,7 +523,7 @@ int main(int argc, char* argv[]) {
     std::string countdown_sport = "";
     std::string countdown_league = "";
     std::string countdown_team = "";
-    FootballCountdownMatchup countdown_matchup;
+    CountdownMatchup countdown_matchup;
 
     std::set<std::string> celebration_teams;
     int celebration_seconds = 30;
@@ -590,7 +590,7 @@ int main(int argc, char* argv[]) {
                        throw std::invalid_argument("invalid team abbreviation");
                }
            } catch (const std::exception&) {
-               std::cerr << "--countdown-matchup requires valid football matchup details\n";
+               std::cerr << "--countdown-matchup requires valid matchup details\n";
                return 1;
            }
        } else if (arg == "--countdown-at") {

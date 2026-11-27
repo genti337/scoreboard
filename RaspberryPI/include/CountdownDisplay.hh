@@ -23,7 +23,7 @@ struct Countdown {
     int seconds;
 };
 
-struct FootballCountdownMatchup {
+struct CountdownMatchup {
     std::string away, home, kickoff, odds;
     bool neutral = false;
     int away_rank = 0, home_rank = 0;
@@ -41,7 +41,7 @@ public:
     static Countdown time_until(std::time_t target_time, std::time_t now_time);
     void render(int month, int day, int hour, int minute, std::string event, std::time_t target_time = 0);
     void set_sport(std::string ext_sport, std::string ext_league, std::string ext_team);
-    void set_matchup(FootballCountdownMatchup details);
+    void set_matchup(CountdownMatchup details);
 
 private:
     void draw_matchup(std::time_t now, std::time_t target_time);
@@ -56,7 +56,7 @@ private:
     std::string sport;
     std::string league;
     std::string team;
-    FootballCountdownMatchup matchup;
+    CountdownMatchup matchup;
     std::chrono::steady_clock::time_point matchup_started;
 };
 

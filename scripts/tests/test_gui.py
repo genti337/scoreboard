@@ -166,6 +166,32 @@ class ControllerTests(unittest.TestCase):
             card = json.loads(command[command.index('--countdown-matchup') + 1])
             self.assertEqual(card['odds'], 'IOWA -3.5 | O/U 42.5')
 
+    def test_other_sports_launch_with_matchup_and_without_odds(self):
+        kickoff = datetime(2027, 1, 2, 1, 30, tzinfo=timezone.utc)
+        game = {'id': '123', 'competitions': [{
+            'competitors': [{'homeAway': side, 'team': {'abbreviation': abbr}}
+                            for side, abbr in [('away', 'NEB'), ('home', 'IOWA')]],
+        }]}
+        child = Mock()
+        child.wait.side_effect = subprocess.TimeoutExpired('display', .3)
+        with patch.object(self.gui, 'find_next_game', return_value=(kickoff, game)), \
+             patch.object(self.gui.requests, 'get') as get, \
+             patch.object(self.gui.subprocess, 'Popen', return_value=child) as launch:
+            get.return_value.json.return_value = {'broadcasts': [{'names': ['ESPN+']}],
+                                                'pickcenter': [{'overUnder': 145.5}]}
+            for sport, league in [('baseball', 'college-baseball'), ('basketball', 'mens-college-basketball'),
+                                  ('volleyball', 'womens-college-volleyball')]:
+                with self.subTest(sport=sport):
+                    self.gui.process = None
+                    response = self.post('/start', {'mode': 'countdown', 'team_abbr': 'NEB',
+                                         'sport': sport, 'league': league, 'countdown_odds': '1'})
+                    self.assertEqual(response.status_code, 200)
+                    command = launch.call_args.args[0]
+                    card = json.loads(command[command.index('--countdown-matchup') + 1])
+                    self.assertEqual((card['away'], card['home'], card['odds']), ('NEB', 'IOWA', ''))
+                    self.assertIn('ESPN+', card['kickoff'])
+                    self.assertTrue(get.call_args.args[0].endswith(f'/{sport}/{league}/summary'))
+
     def test_next_game_resolves_team_id_and_skips_inactive_games(self):
         def response(payload):
             return Mock(status_code=200, **{'json.return_value': payload})
@@ -186,6 +212,27 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(kickoff.isoformat(), '2027-02-14T19:00:00-06:00')
         self.assertTrue(get.call_args.args[0].endswith('/teams/99/schedule'))
         self.assertEqual(get.call_args.kwargs['params'], {'season': 2027})
+
+    def test_countdown_team_options_and_exact_team_schedule(self):
+        entries = [{'id': '7', 'abbreviation': 'PAC', 'displayName': 'Pacific Lutheran Lutes'},
+                   {'id': '8', 'abbreviation': 'PAC', 'displayName': 'Pacific Tigers'},
+                   {'id': '99', 'abbreviation': 'NEB', 'displayName': 'Nebraska Cornhuskers'},
+                   {'id': '100', 'abbreviation': 'TBD', 'displayName': 'TBD'}]
+        index = {'sports': [{'leagues': [{'teams': [{'team': team} for team in entries]}]}]}
+        with patch.object(self.gui.requests, 'get', return_value=Mock(**{'json.return_value': index})) as get:
+            response = self.client.get('/countdown-teams/college-baseball')
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual([team['id'] for team in response.json['teams']], ['99', '7', '8'])
+            self.assertEqual(self.client.get('/countdown-teams/unknown').status_code, 400)
+            get.assert_called_once()
+        event = {'events': [{'id': 'next', 'date': '2027-02-15T01:00Z'}]}
+        with patch.object(self.gui, 'datetime', wraps=datetime) as clock, \
+             patch.object(self.gui.requests, 'get', side_effect=[
+                 Mock(**{'json.return_value': index}), Mock(**{'json.return_value': event})
+             ]) as get:
+            clock.now.return_value = datetime(2026, 12, 31, tzinfo=timezone.utc)
+            self.assertIsNotNone(self.gui.find_next_game('PAC', 'baseball', 'college-baseball', team_id='8'))
+            self.assertTrue(get.call_args.args[0].endswith('/teams/8/schedule'))
 
     def test_modes_build_expected_arguments(self):
         cases = [

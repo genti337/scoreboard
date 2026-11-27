@@ -44,9 +44,9 @@ In Sports mode, enter an ESPN team abbreviation such as `NEB` in **Follow a scho
 
 When a league scoreboard has no game for the selected school, the display checks the school's schedule for a live game, its next matchup, or its latest result if no matchup is scheduled.
 
-## Football countdown
+## Team countdown
 
-In Countdown mode, select a football team under **Gameday Preset**. The display shows both team logos with ranks and overall records when ESPN provides them. The timer stays visible above the scheduled kickoff and TV network. Enable **Show football spread and over/under** to alternate the bottom row between kickoff details and the betting line every eight seconds. At the scheduled start, the timer changes to **KICKOFF**.
+In Countdown mode, choose a **Sport**, then search by team name or abbreviation to narrow the **Team** dropdown. The display shows both team logos, the matchup, and each team's rank and overall record when ESPN provides them. The timer stays visible above the scheduled start and TV network. For football, enable **Show football spread and over/under** to alternate the bottom row between kickoff details and the betting line every eight seconds.
 
 ## Football scoring celebrations
 
