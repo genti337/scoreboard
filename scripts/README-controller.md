@@ -46,7 +46,7 @@ When a league scoreboard has no game for the selected school, the display checks
 
 ## Football countdown
 
-In Countdown mode, select a football team under **Gameday Preset**. The display shows both team logos with ranks and overall records when ESPN provides them. The timer stays visible above the scheduled kickoff and TV network. Enable **Show football spread and over/under** to alternate the bottom row between kickoff details and the betting line every four seconds. At the scheduled start, the timer changes to **KICKOFF**.
+In Countdown mode, select a football team under **Gameday Preset**. The display shows both team logos with ranks and overall records when ESPN provides them. The timer stays visible above the scheduled kickoff and TV network. Enable **Show football spread and over/under** to alternate the bottom row between kickoff details and the betting line every eight seconds. At the scheduled start, the timer changes to **KICKOFF**.
 
 ## Football scoring celebrations
 
@@ -85,8 +85,10 @@ Settings live in `/var/lib/scoreboard-controller` with the service, or `.control
 ```sh
 sudo systemctl status scoreboard-controller
 sudo journalctl -u scoreboard-controller -f
-sudo systemctl restart scoreboard-controller
+./restart-gui.sh
 ```
+
+Run `./restart-gui.sh` from the repo root to restart the GUI and check that its service is active. From elsewhere, run the script using the checkout's full path.
 
 The controller launches the binary with `RaspberryPI` as its working directory so fonts/images resolve. Start and stop are serialized, shutdown waits for termination and escalates to kill if needed, and systemd cleans up the whole process group on service shutdown. Use Stop before changing display modes, then Start. An iPhone Home Screen bookmark gives quick access.
 

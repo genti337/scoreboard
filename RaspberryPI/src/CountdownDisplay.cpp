@@ -139,7 +139,7 @@ void CountdownDisplay::draw_matchup(std::time_t now, std::time_t target_time) {
 
     const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::steady_clock::now() - matchup_started).count();
-    const auto& detail = !matchup.odds.empty() && (elapsed / 4) % 2 ? matchup.odds : matchup.kickoff;
+    const auto& detail = !matchup.odds.empty() && (elapsed / 8) % 2 ? matchup.odds : matchup.kickoff;
     const auto& detail_font = getTextWidth(small_font, detail) <= footer_right - footer_left ? small_font : Display::small_font;
     center_text(detail_font, detail, footer_left, footer_right, 32, blue);
 }
