@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from pybose import BoseAuth, BoseDiscovery, BoseSpeaker
+from pybose.BoseSpeaker import BoseRequestException
 
 
 def save_config(path, config, auth):
@@ -98,7 +99,8 @@ async def pair(path, local=False):
         save_config(path, config, auth)
         print(f"Soundbar volume verified: {label}")
     finally:
-        await speaker.disconnect()
+        with suppress(Exception):
+            await asyncio.wait_for(speaker.disconnect(), timeout=3)
 
 
 if __name__ == "__main__":
@@ -108,6 +110,13 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         asyncio.run(pair(args.storage, local=args.local))
+    except BoseRequestException as error:
+        result = f"Bose setup failed: {error.method} {error.resource} returned HTTP {error.http_status}"
+        if type(error.error_status) is int:
+            result += f" (Bose error {error.error_status})"
+        if args.local and error.http_status in (401, 403):
+            result += ". This soundbar requires an authorized Bose account for this request."
+        raise SystemExit(result) from None
     except Exception as error:
         guidance = ("Check that the soundbar is awake and on the same network. It may require Bose sign-in."
                     if args.local else "Check account sign-in and network access.")
