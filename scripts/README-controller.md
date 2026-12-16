@@ -85,6 +85,17 @@ These commands assume the systemd controller service is installed. For a manuall
 
 Rebuild with `make -C RaspberryPI` and restart with `./restart-gui.sh`. Select **Apple TV Now Playing** in the controller and click **Start Display**. If multiple paired devices are on the network, enter the Apple TV's device name.
 
+### Bose Smart Ultra soundbar volume
+
+On the Pi, wake the soundbar and run these commands from the repo root. The setup discovers the soundbar by IP, signs in to your Bose account, and verifies its volume. It saves tokens in the controller state directory. Enter the password at the prompt.
+
+```sh
+.venv-controller/bin/python -m pip install 'pybose==2026.12.4'
+sudo .venv-controller/bin/python scripts/bose_volume.py --storage /var/lib/scoreboard-controller/bose-volume.json
+```
+
+Stop and start **Apple TV Now Playing** after setup. The display reads volume and mute from the soundbar over the local network. The optional [pybose library](https://pypi.org/project/pybose/2026.12.4/) uses Bose sign-in to obtain and refresh its access token. If sign-in expires or the soundbar's IP changes, run setup again. For a manually run controller, use its state directory instead.
+
 ## Start at boot
 
 Edit every `/home/pi/scoreboard` path in `scripts/systemd/scoreboard-controller.service` to match the Pi's checkout, then run:
