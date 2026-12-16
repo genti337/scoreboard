@@ -37,6 +37,38 @@ def speaker_for(config, auth):
                        request_timeout=3, auto_reconnect=False)
 
 
+async def follow_volume(speaker, auth, local, update):
+    revision = 0
+
+    def receive_volume(message):
+        nonlocal revision
+        if message.get("header", {}).get("resource") != "/audio/volume":
+            return
+        body = message.get("body")
+        level = volume_level(body) if isinstance(body, dict) else None
+        if level is not None:
+            revision += 1
+            update(level)
+
+    receiver = speaker.attach_receiver(receive_volume)
+    try:
+        interval = 15
+        try:
+            await asyncio.wait_for(speaker.subscribe(["/audio/volume"]), timeout=4)
+        except (BoseRequestException, asyncio.TimeoutError):
+            interval = 0.5
+        while local or auth.is_token_valid():
+            if not speaker.is_connected():
+                raise ConnectionError("Bose WebSocket disconnected")
+            previous = revision
+            volume = await asyncio.wait_for(speaker.get_audio_volume(), timeout=4)
+            if previous == revision:
+                update(volume_level(volume))
+            await asyncio.sleep(interval)
+    finally:
+        speaker.detach_receiver(receiver)
+
+
 async def monitor_volume(path, update):
     while True:
         speaker = None
@@ -54,10 +86,7 @@ async def monitor_volume(path, update):
                     save_config(path, config, auth)
             speaker = speaker_for(config, auth)
             await asyncio.wait_for(speaker.connect(), timeout=8)
-            while local or auth.is_token_valid():
-                volume = await asyncio.wait_for(speaker.get_audio_volume(), timeout=4)
-                update(volume_level(volume))
-                await asyncio.sleep(0.5)
+            await follow_volume(speaker, auth, local, update)
         except Exception as error:
             update(None)
             print(f"Bose volume unavailable ({type(error).__name__})", flush=True)

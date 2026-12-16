@@ -857,9 +857,10 @@ void SportsDisplay::drawNowPlaying(const std::string& title, const std::string& 
     if (volume >= 0 && volume <= 100) {
         const int bar_width = std::min(52, width / 4);
         const int bar_x = width - bar_width - 2;
-        const int label_x = bar_x - getTextWidth(small_font, "VOL") - 4;
+        const std::string volume_label = "VOL " + std::to_string(volume) + "%";
+        const int label_x = bar_x - getTextWidth(small_font, volume_label) - 4;
         center_text(small_font, heading, 0, label_x - 4, 7, blue);
-        draw_text(small_font, "VOL", label_x, 7, blue);
+        draw_text(small_font, volume_label, label_x, 7, blue);
         const int fill = ((bar_width - 2) * volume + 50) / 100;
         for (int y = 1; y <= 7; ++y) {
             for (int x = 0; x < bar_width; ++x) {
