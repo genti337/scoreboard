@@ -848,13 +848,30 @@ void SportsDisplay::drawMessage(const std::string& message) {
 }
 
 void SportsDisplay::drawNowPlaying(const std::string& title, const std::string& detail,
-                                   const std::string& state, long long elapsed_ms) {
+                                   const std::string& state, int volume, long long elapsed_ms) {
     canvas->Clear();
     const int width = canvas->width();
     const auto white = rgb_matrix::Color(255, 255, 255);
     const auto blue = rgb_matrix::Color(120, 190, 255);
     const std::string heading = state.empty() ? "APPLE TV" : "APPLE TV  |  " + state;
-    center_text(small_font, heading, 0, width, 7, blue);
+    if (volume >= 0 && volume <= 100) {
+        const int bar_width = std::min(52, width / 4);
+        const int bar_x = width - bar_width - 2;
+        const int label_x = bar_x - getTextWidth(small_font, "VOL") - 4;
+        center_text(small_font, heading, 0, label_x - 4, 7, blue);
+        draw_text(small_font, "VOL", label_x, 7, blue);
+        const int fill = ((bar_width - 2) * volume + 50) / 100;
+        for (int y = 1; y <= 7; ++y) {
+            for (int x = 0; x < bar_width; ++x) {
+                const bool edge = x == 0 || x == bar_width - 1 || y == 1 || y == 7;
+                const auto color = edge ? rgb_matrix::Color(55, 85, 110) :
+                                         x <= fill ? blue : rgb_matrix::Color(0, 0, 0);
+                canvas->SetPixel(bar_x + x, y, color.r, color.g, color.b);
+            }
+        }
+    } else {
+        center_text(small_font, heading, 0, width, 7, blue);
+    }
     const int title_width = getTextWidth(abbr_font, title);
     if (title_width <= width) {
         center_text(abbr_font, title, 0, width, 21, white);

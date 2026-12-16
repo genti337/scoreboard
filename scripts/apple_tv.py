@@ -36,26 +36,26 @@ def playback_text(playing, app):
     return "Title unavailable", "", state.upper()
 
 
-def volume_text(atv):
+def volume_level(atv):
     try:
         if atv.features.get_feature(FeatureName.Volume).state != FeatureState.Available:
-            return ""
+            return None
         level = atv.audio.volume
     except NotSupportedError:
-        return ""
-    return f"VOL {level:.0f}%" if 0 <= level <= 100 else ""
+        return None
+    return round(level) if 0 <= level <= 100 else None
 
 
-def publish(path, title, detail="", state="", *, reader_group=None):
+def publish(path, title, detail="", state="", volume=None, *, reader_group=None):
     temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps({"title": title, "detail": detail, "state": state}))
+    temporary.write_text(json.dumps({"title": title, "detail": detail, "state": state, "volume": volume}))
     if reader_group is not None:
         os.chown(temporary, -1, reader_group)
         temporary.chmod(0o640)
     temporary.replace(path)
 
 
-async def monitor(update, credentials, name, read_bose_volume=None):
+async def monitor(update, credentials, name, bose_configured=False):
     loop = asyncio.get_running_loop()
     storage = FileStorage(str(credentials), loop)
     await storage.load()
@@ -78,8 +78,7 @@ async def monitor(update, credentials, name, read_bose_volume=None):
                 except NotSupportedError:
                     app = None
                 title, detail, state = playback_text(playing, app)
-                volume = read_bose_volume() if read_bose_volume is not None else volume_text(atv)
-                update(title, detail, f"{state}  |  {volume}" if volume else state)
+                update(title, detail, state, None if bose_configured else volume_level(atv))
                 await asyncio.sleep(3)
         except Exception as error:
             print(f"Apple TV connection unavailable ({type(error).__name__})", flush=True)
@@ -104,17 +103,26 @@ async def run(args):
             os.chown(status_directory, -1, reader_group)
             status_directory.chmod(0o710)
         path = status_directory / "playing.json"
-        update = partial(publish, path, reader_group=reader_group)
-        update("Connecting to Apple TV")
+        write_status = partial(publish, path, reader_group=reader_group)
+        playback_details = ("Connecting to Apple TV", "", "")
+        write_status(*playback_details)
         child = await asyncio.create_subprocess_exec(args.binary, "--apple-tv", str(path))
         exited = asyncio.create_task(child.wait())
         stopped = asyncio.create_task(stopping.wait())
         bose_config = args.storage.with_name("bose-volume.json")
         bose_configured = bose_config.is_file()
-        volume = ""
+        bose_volume = None
+
         def set_bose_volume(value):
-            nonlocal volume
-            volume = value
+            nonlocal bose_volume
+            if value != bose_volume:
+                bose_volume = value
+                write_status(*playback_details, volume=bose_volume)
+
+        def update_playback(title, detail="", state="", volume=None):
+            nonlocal playback_details
+            playback_details = (title, detail, state)
+            write_status(*playback_details, volume=bose_volume if bose_configured else volume)
 
         bose_task = None
         if bose_configured:
@@ -123,8 +131,7 @@ async def run(args):
                 bose_task = asyncio.create_task(monitor_volume(bose_config, set_bose_volume))
             except ImportError:
                 print("Install pybose in the controller environment to read Bose volume.", flush=True)
-        read_bose_volume = (lambda: volume) if bose_configured else None
-        playback = asyncio.create_task(monitor(update, args.storage, args.name, read_bose_volume))
+        playback = asyncio.create_task(monitor(update_playback, args.storage, args.name, bose_configured))
         try:
             done, _ = await asyncio.wait({exited, stopped, playback}, return_when=asyncio.FIRST_COMPLETED)
             if playback in done:

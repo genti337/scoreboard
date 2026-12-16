@@ -25,13 +25,11 @@ def save_config(path, config, auth):
             temporary.unlink(missing_ok=True)
 
 
-def volume_label(volume):
+def volume_level(volume):
     if volume.get("muted") is True:
-        return "BOSE MUTED"
+        return 0
     level = volume.get("value")
-    if type(level) is int and 0 <= level <= 100:
-        return f"BOSE {level}%"
-    return ""
+    return level if type(level) is int and 0 <= level <= 100 else None
 
 
 def speaker_for(config, auth):
@@ -58,10 +56,10 @@ async def monitor_volume(path, update):
             await asyncio.wait_for(speaker.connect(), timeout=8)
             while local or auth.is_token_valid():
                 volume = await asyncio.wait_for(speaker.get_audio_volume(), timeout=4)
-                update(volume_label(volume))
-                await asyncio.sleep(3)
+                update(volume_level(volume))
+                await asyncio.sleep(0.5)
         except Exception as error:
-            update("")
+            update(None)
             print(f"Bose volume unavailable ({type(error).__name__})", flush=True)
             retry_delay = 10
         finally:
@@ -93,10 +91,12 @@ async def pair(path, local=False):
     speaker = speaker_for(config, auth)
     try:
         await asyncio.wait_for(speaker.connect(), timeout=8)
-        label = volume_label(await asyncio.wait_for(speaker.get_audio_volume(), timeout=4))
-        if not label:
+        volume = await asyncio.wait_for(speaker.get_audio_volume(), timeout=4)
+        level = volume_level(volume)
+        if level is None:
             raise ValueError("No volume returned")
         save_config(path, config, auth)
+        label = "BOSE MUTED" if volume.get("muted") is True else f"BOSE {level}%"
         print(f"Soundbar volume verified: {label}")
     finally:
         with suppress(Exception):

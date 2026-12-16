@@ -413,6 +413,7 @@ void display_loop(std::atomic<bool>& running,
     auto next_media_read = next_frame;
     auto title_started = next_frame;
     std::string media_title = "Connecting to Apple TV", media_detail, media_state;
+    int media_volume = -1;
     ScrollClock scroll_clock(scroll_speed, next_frame);
     std::shared_ptr<const std::vector<Competition>> previous_competitions;
     std::shared_ptr<const std::vector<Weather>> previous_weather;
@@ -473,22 +474,25 @@ void display_loop(std::atomic<bool>& running,
         } else if (active_display == "apple-tv") {
             const auto now = std::chrono::steady_clock::now();
             if (now >= next_media_read) {
-                next_media_read = now + std::chrono::seconds(1);
+                next_media_read = now + std::chrono::milliseconds(100);
                 std::ifstream file(apple_tv_status_path);
                 const auto status = json::parse(file, nullptr, false);
                 if (!file.is_open()) {
                     media_title = "Apple TV status unreadable";
                     media_detail.clear();
                     media_state.clear();
+                    media_volume = -1;
                 } else if (status.is_object()) {
                     const auto title = status.value("title", std::string{});
                     if (title != media_title) title_started = now;
                     media_title = title;
                     media_detail = status.value("detail", std::string{});
                     media_state = status.value("state", std::string{});
+                    const auto volume = status.find("volume");
+                    media_volume = volume != status.end() && volume->is_number_integer() ? volume->get<int>() : -1;
                 }
             }
-            display.drawNowPlaying(media_title, media_detail, media_state,
+            display.drawNowPlaying(media_title, media_detail, media_state, media_volume,
                 std::chrono::duration_cast<std::chrono::milliseconds>(now - title_started).count());
         } else if (active_display == "rankings") {
             display.render_rankings(rankings, "../images/", scroll_pixels);
