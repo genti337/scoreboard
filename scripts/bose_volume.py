@@ -12,7 +12,8 @@ from pybose import BoseAuth, BoseDiscovery, BoseSpeaker
 
 
 def save_config(path, config, auth):
-    config["tokens"] = {**auth.getCachedToken(), "azure_refresh_token": auth.get_azure_refresh_token()}
+    if not config.get("local"):
+        config["tokens"] = {**auth.getCachedToken(), "azure_refresh_token": auth.get_azure_refresh_token()}
     with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as handle:
         temporary = Path(handle.name)
         try:
@@ -43,16 +44,18 @@ async def monitor_volume(path, update):
         retry_delay = 0
         try:
             config = json.loads(path.read_text())
-            tokens = config["tokens"]
-            auth = BoseAuth()
-            auth.set_access_token(tokens["access_token"], tokens["refresh_token"], tokens["bose_person_id"])
-            auth.set_azure_refresh_token(tokens["azure_refresh_token"])
-            if not auth.is_token_valid():
-                await asyncio.to_thread(auth.do_token_refresh)
-                save_config(path, config, auth)
+            local = config.get("local") is True
+            auth = BoseAuth(use_empty_token=local)
+            if not local:
+                tokens = config["tokens"]
+                auth.set_access_token(tokens["access_token"], tokens["refresh_token"], tokens["bose_person_id"])
+                auth.set_azure_refresh_token(tokens["azure_refresh_token"])
+                if not auth.is_token_valid():
+                    await asyncio.to_thread(auth.do_token_refresh)
+                    save_config(path, config, auth)
             speaker = speaker_for(config, auth)
             await asyncio.wait_for(speaker.connect(), timeout=8)
-            while auth.is_token_valid():
+            while local or auth.is_token_valid():
                 volume = await asyncio.wait_for(speaker.get_audio_volume(), timeout=4)
                 update(volume_label(volume))
                 await asyncio.sleep(3)
@@ -68,7 +71,7 @@ async def monitor_volume(path, update):
             await asyncio.sleep(retry_delay)
 
 
-async def pair(path):
+async def pair(path, local=False):
     devices = await asyncio.to_thread(BoseDiscovery().discover_devices, timeout=5)
     if not devices:
         raise SystemExit("No Bose speakers found. Wake the soundbar and check that it is on the same network.")
@@ -80,11 +83,12 @@ async def pair(path):
     if not choice.isdecimal() or not 1 <= int(choice) <= len(devices):
         raise SystemExit("Invalid selection.")
     device = devices[int(choice) - 1]
-    config = {"host": device["IP"], "device_id": device["GUID"]}
-    auth = BoseAuth()
-    email = input("Bose account email: ").strip()
-    password = getpass("Bose account password: ")
-    await asyncio.to_thread(auth.getControlToken, email, password)
+    config = {"host": device["IP"], "device_id": device["GUID"], "local": local}
+    auth = BoseAuth(use_empty_token=local)
+    if not local:
+        email = input("Bose account email: ").strip()
+        password = getpass("Bose account password: ")
+        await asyncio.to_thread(auth.getControlToken, email, password)
     speaker = speaker_for(config, auth)
     try:
         await asyncio.wait_for(speaker.connect(), timeout=8)
@@ -100,7 +104,11 @@ async def pair(path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--storage", required=True, type=Path)
+    parser.add_argument("--local", action="store_true", help="Test local volume read without account sign-in")
+    args = parser.parse_args()
     try:
-        asyncio.run(pair(parser.parse_args().storage))
+        asyncio.run(pair(args.storage, local=args.local))
     except Exception as error:
-        raise SystemExit(f"Bose setup failed ({type(error).__name__}). Check account sign-in and network access.") from None
+        guidance = ("Check that the soundbar is awake and on the same network. It may require Bose sign-in."
+                    if args.local else "Check account sign-in and network access.")
+        raise SystemExit(f"Bose setup failed ({type(error).__name__}). {guidance}") from None

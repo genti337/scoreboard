@@ -96,6 +96,8 @@ sudo .venv-controller/bin/python scripts/bose_volume.py --storage /var/lib/score
 
 Stop and start **Apple TV Now Playing** after setup. The display reads volume and mute from the soundbar over the local network. The optional [pybose library](https://pypi.org/project/pybose/2026.12.4/) uses Bose sign-in to obtain and refresh its access token. If sign-in expires or the soundbar's IP changes, run setup again. For a manually run controller, use its state directory instead.
 
+For an account that uses **Continue with Google**, add `--local` to the setup command. This tests whether the soundbar accepts a local volume read without account sign-in. Setup saves the connection only after it verifies a volume response.
+
 ## Start at boot
 
 Edit every `/home/pi/scoreboard` path in `scripts/systemd/scoreboard-controller.service` to match the Pi's checkout, then run:
