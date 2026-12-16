@@ -414,6 +414,7 @@ void display_loop(std::atomic<bool>& running,
     auto title_started = next_frame;
     std::string media_title = "Connecting to Apple TV", media_detail, media_state;
     int media_volume = -1;
+    double media_progress = -1;
     ScrollClock scroll_clock(scroll_speed, next_frame);
     std::shared_ptr<const std::vector<Competition>> previous_competitions;
     std::shared_ptr<const std::vector<Weather>> previous_weather;
@@ -482,6 +483,7 @@ void display_loop(std::atomic<bool>& running,
                     media_detail.clear();
                     media_state.clear();
                     media_volume = -1;
+                    media_progress = -1;
                 } else if (status.is_object()) {
                     const auto title = status.value("title", std::string{});
                     if (title != media_title) title_started = now;
@@ -490,9 +492,11 @@ void display_loop(std::atomic<bool>& running,
                     media_state = status.value("state", std::string{});
                     const auto volume = status.find("volume");
                     media_volume = volume != status.end() && volume->is_number_integer() ? volume->get<int>() : -1;
+                    const auto progress = status.find("progress");
+                    media_progress = progress != status.end() && progress->is_number() ? progress->get<double>() : -1;
                 }
             }
-            display.drawNowPlaying(media_title, media_detail, media_state, media_volume,
+            display.drawNowPlaying(media_title, media_detail, media_state, media_volume, media_progress,
                 std::chrono::duration_cast<std::chrono::milliseconds>(now - title_started).count());
         } else if (active_display == "rankings") {
             display.render_rankings(rankings, "../images/", scroll_pixels);

@@ -5,6 +5,7 @@ import asyncio
 from functools import partial
 import grp
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -46,9 +47,20 @@ def volume_level(atv):
     return round(level) if 0 <= level <= 100 else None
 
 
-def publish(path, title, detail="", state="", volume=None, *, reader_group=None):
+def playback_progress(playing):
+    if playing.device_state.name in ("Idle", "Stopped"):
+        return None
+    position, duration = playing.position, playing.total_time
+    if (position is None or duration is None or not math.isfinite(position)
+            or not math.isfinite(duration) or position < 0 or duration <= 0):
+        return None
+    return min(position / duration, 1.0)
+
+
+def publish(path, title, detail="", state="", volume=None, progress=None, *, reader_group=None):
     temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps({"title": title, "detail": detail, "state": state, "volume": volume}))
+    temporary.write_text(json.dumps({"title": title, "detail": detail, "state": state,
+                                     "volume": volume, "progress": progress}))
     if reader_group is not None:
         os.chown(temporary, -1, reader_group)
         temporary.chmod(0o640)
@@ -78,7 +90,8 @@ async def monitor(update, credentials, name, bose_configured=False):
                 except NotSupportedError:
                     app = None
                 title, detail, state = playback_text(playing, app)
-                update(title, detail, state, None if bose_configured else volume_level(atv))
+                update(title, detail, state, None if bose_configured else volume_level(atv),
+                       playback_progress(playing))
                 await asyncio.sleep(3)
         except Exception as error:
             print(f"Apple TV connection unavailable ({type(error).__name__})", flush=True)
@@ -105,6 +118,7 @@ async def run(args):
         path = status_directory / "playing.json"
         write_status = partial(publish, path, reader_group=reader_group)
         playback_details = ("Connecting to Apple TV", "", "")
+        playback_fraction = None
         write_status(*playback_details)
         child = await asyncio.create_subprocess_exec(args.binary, "--apple-tv", str(path))
         exited = asyncio.create_task(child.wait())
@@ -117,12 +131,13 @@ async def run(args):
             nonlocal bose_volume
             if value != bose_volume:
                 bose_volume = value
-                write_status(*playback_details, volume=bose_volume)
+                write_status(*playback_details, volume=bose_volume, progress=playback_fraction)
 
-        def update_playback(title, detail="", state="", volume=None):
-            nonlocal playback_details
+        def update_playback(title, detail="", state="", volume=None, progress=None):
+            nonlocal playback_details, playback_fraction
             playback_details = (title, detail, state)
-            write_status(*playback_details, volume=bose_volume if bose_configured else volume)
+            playback_fraction = progress
+            write_status(*playback_details, volume=bose_volume if bose_configured else volume, progress=progress)
 
         bose_task = None
         if bose_configured:

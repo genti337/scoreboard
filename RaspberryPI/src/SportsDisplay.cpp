@@ -848,7 +848,7 @@ void SportsDisplay::drawMessage(const std::string& message) {
 }
 
 void SportsDisplay::drawNowPlaying(const std::string& title, const std::string& detail,
-                                   const std::string& state, int volume, long long elapsed_ms) {
+                                   const std::string& state, int volume, double progress, long long elapsed_ms) {
     canvas->Clear();
     const int width = canvas->width();
     const auto white = rgb_matrix::Color(255, 255, 255);
@@ -882,9 +882,20 @@ void SportsDisplay::drawNowPlaying(const std::string& title, const std::string& 
         draw_text(abbr_font, title, -offset, 21, white);
         draw_text(abbr_font, title, cycle - offset, 21, white);
     }
+    const bool show_progress = progress >= 0 && progress <= 1;
     if (!detail.empty()) {
         const auto text = detail.substr(0, width / 5);
-        center_text(game_font, text, 0, width, 31, blue);
+        center_text(game_font, text, 0, width, show_progress ? 28 : 31, blue);
+    }
+    if (show_progress) {
+        const int track_width = width - 8;
+        const int filled = std::lround(track_width * progress);
+        const auto track = rgb_matrix::Color(40, 55, 68);
+        for (int x = 0; x < track_width; ++x) {
+            const auto color = x < filled ? blue : track;
+            canvas->SetPixel(x + 4, 30, color.r, color.g, color.b);
+            canvas->SetPixel(x + 4, 31, color.r, color.g, color.b);
+        }
     }
     canvas = matrix->SwapOnVSync(canvas);
 }
