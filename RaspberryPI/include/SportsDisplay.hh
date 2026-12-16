@@ -37,6 +37,8 @@ public:
     void draw(std::vector<Competition>& competitions, const std::string& images_dir, int scroll_pixels = 1);
     void invalidateCards(bool reset_layout = false);
     void drawMessage(const std::string& message);
+    void drawNowPlaying(const std::string& title, const std::string& detail,
+                        const std::string& state, long long elapsed_ms);
     void render_rankings(std::vector<Team>& rankings, const std::string& images_dir, int scroll_pixels = 1);
 
 private:

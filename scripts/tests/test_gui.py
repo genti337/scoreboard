@@ -116,6 +116,22 @@ class ControllerTests(unittest.TestCase):
         child.poll.return_value = 1
         self.assertFalse(self.client.get('/status', headers=self.headers).json['running'])
 
+    def test_apple_tv_mode_uses_paired_now_playing_worker(self):
+        child = Mock()
+        child.wait.side_effect = subprocess.TimeoutExpired('display', .3)
+        with tempfile.TemporaryDirectory() as directory, patch.object(self.gui, 'STATE_DIR', Path(directory)), \
+             patch.object(self.gui, 'find_spec', return_value=object()), \
+             patch.object(self.gui.subprocess, 'Popen', return_value=child) as launch:
+            self.assertEqual(self.post('/start', {'mode': 'apple-tv'}).status_code, 400)
+            launch.assert_not_called()
+            credentials = Path(directory) / 'apple-tv.conf'
+            credentials.touch()
+            self.assertEqual(self.post('/start', {'mode': 'apple-tv', 'apple_tv_name': 'Living Room'}).status_code, 200)
+            command = launch.call_args.args[0]
+            self.assertEqual(command[command.index('--storage') + 1], str(credentials))
+            self.assertEqual(command[-2:], ['--name', 'Living Room'])
+            self.assertIn(str(self.gui.ROOT / 'scripts' / 'apple_tv.py'), command)
+
     def test_team_countdown_uses_fresh_absolute_game_time(self):
         child = Mock()
         child.wait.side_effect = subprocess.TimeoutExpired("display", .3)

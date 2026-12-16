@@ -2,6 +2,7 @@ from flask import Flask, render_template_string, request, jsonify
 import subprocess
 import atexit
 import hmac
+from importlib.util import find_spec
 import json
 import os
 import re
@@ -121,6 +122,7 @@ HTML = """
     <option value="rankings">Rankings</option>
     <option value="weather">Weather Display</option>
     <option value="countdown">Countdown</option>
+    <option value="apple-tv">Apple TV Now Playing</option>
   </select>
 
   <div id="sports-wrapper">
@@ -264,6 +266,10 @@ HTML = """
     <br><br>
   </div>
 
+  <div id="apple-tv-wrapper" class="hidden">
+    <label for="apple-tv-name">Apple TV name (optional)</label>
+    <input type="text" id="apple-tv-name" maxlength="100" placeholder="Leave blank for one paired Apple TV">
+  </div>
   <div id="temp">Temperature: Loading...</div>
 
   <script>
@@ -512,6 +518,7 @@ HTML = """
           });
         }
         const params = new URLSearchParams(mlb + nba + ncaaf + ncaab + ncaabs + nfl + ncaafRankings + ncaabRankings + modeArg + cityArgs + confArgs + countdownArgs + celebrationArgs);
+        if (mode === "apple-tv") params.set("apple_tv_name", document.getElementById("apple-tv-name").value.trim());
         const school = document.getElementById("school-team").value.trim().toUpperCase();
         if (mode === "sports" && school) params.set("school_team", school);
         if (mode === "sports" && document.getElementById("ncaavb").checked) params.set("NCAAVB", "1");
@@ -537,15 +544,17 @@ HTML = """
       const isWeather = (mode === "weather");
       const isCountdown = (mode === "countdown");
       const isRankings = (mode === "rankings");
+      const isSports = (mode === "sports");
 
-      document.getElementById("celebrations-wrapper").classList.toggle("hidden", isWeather || isCountdown || isRankings);
-      document.getElementById("sports-wrapper").classList.toggle("hidden", isWeather || isCountdown || isRankings);
+      document.getElementById("celebrations-wrapper").classList.toggle("hidden", !isSports);
+      document.getElementById("sports-wrapper").classList.toggle("hidden", !isSports);
       document.getElementById("weather-wrapper").classList.toggle("hidden", !isWeather);
-      document.getElementById("conference-wrapper").classList.toggle("hidden", isWeather || isCountdown || isRankings);
+      document.getElementById("conference-wrapper").classList.toggle("hidden", !isSports);
       document.getElementById("countdown-wrapper").classList.toggle("hidden", !isCountdown);
       document.getElementById("rankings-wrapper").classList.toggle("hidden", !isRankings);
+      document.getElementById("apple-tv-wrapper").classList.toggle("hidden", mode !== "apple-tv");
 
-      if (!isWeather && !isCountdown && !isRankings) {
+      if (isSports) {
         updateConferenceSection();
       }
     }
@@ -813,7 +822,7 @@ def locked(function):
 
 def validate_start(args):
     mode = args.get("mode", "sports")
-    if mode not in ("sports", "weather", "countdown", "rankings"):
+    if mode not in ("sports", "weather", "countdown", "rankings", "apple-tv"):
         raise ValueError("Choose a valid display mode.")
     for key, value in args.items():
         if key in ("city", "conf", "celebration_team"):
@@ -971,6 +980,16 @@ def start_app():
                 cmd += ["--default-city", default_city]
             for city in cities:
                 cmd += ["--city", city]
+
+        elif mode == "apple-tv":
+            if find_spec("pyatv") is None:
+                return jsonify(error="Install pyatv in the controller's Python environment first."), 400
+            credentials = STATE_DIR / "apple-tv.conf"
+            if not credentials.is_file():
+                return jsonify(error="Pair the Apple TV on the Pi before starting Now Playing."), 400
+            cmd[-1:] = [sys.executable, str(ROOT / "scripts" / "apple_tv.py"), "--storage",
+                        str(credentials), "--binary", cmd[-1], "--name", args.get("apple_tv_name", "").strip()]
+            conferences = []
 
         elif mode == "countdown":
             cmd.append("--countdown_display")

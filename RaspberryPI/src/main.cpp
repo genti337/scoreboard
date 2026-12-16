@@ -20,6 +20,7 @@
 #include <ctime>
 #include <chrono>
 #include <limits>
+#include <fstream>
 #include "led-matrix.h"
 
 
@@ -36,6 +37,7 @@ int hour = 0;
 int minute = 0;
 std::string event_name = "";
 std::time_t countdown_at = 0;
+std::string apple_tv_status_path;
 
 // C++17-safe alias for days
 using days = std::chrono::duration<long long, std::ratio<86400>>;
@@ -408,6 +410,9 @@ void display_loop(std::atomic<bool>& running,
 
     auto next_frame = std::chrono::steady_clock::now();
     auto next_weather_frame = next_frame;
+    auto next_media_read = next_frame;
+    auto title_started = next_frame;
+    std::string media_title = "Connecting to Apple TV", media_detail, media_state;
     ScrollClock scroll_clock(scroll_speed, next_frame);
     std::shared_ptr<const std::vector<Competition>> previous_competitions;
     std::shared_ptr<const std::vector<Weather>> previous_weather;
@@ -465,6 +470,22 @@ void display_loop(std::atomic<bool>& running,
         } else if (active_display == "countdown") {
             countdown_display.render(month, day, hour, minute, event_name, countdown_at);
 //            std::this_thread::sleep_for(std::chrono::seconds(1));  // Update every second
+        } else if (active_display == "apple-tv") {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= next_media_read) {
+                next_media_read = now + std::chrono::seconds(1);
+                std::ifstream file(apple_tv_status_path);
+                const auto status = json::parse(file, nullptr, false);
+                if (status.is_object()) {
+                    const auto title = status.value("title", std::string{});
+                    if (title != media_title) title_started = now;
+                    media_title = title;
+                    media_detail = status.value("detail", std::string{});
+                    media_state = status.value("state", std::string{});
+                }
+            }
+            display.drawNowPlaying(media_title, media_detail, media_state,
+                std::chrono::duration_cast<std::chrono::milliseconds>(now - title_started).count());
         } else if (active_display == "rankings") {
             display.render_rankings(rankings, "../images/", scroll_pixels);
 //            std::this_thread::sleep_for(std::chrono::milliseconds(50));  // Fast update
@@ -555,6 +576,13 @@ int main(int argc, char* argv[]) {
            }
        } else if (arg == "--weather_display") {
            active_display = "weather";
+       } else if (arg == "--apple-tv") {
+           if (i + 1 >= argc) {
+               std::cerr << "--apple-tv requires a playback status file\n";
+               return 1;
+           }
+           apple_tv_status_path = argv[++i];
+           active_display = "apple-tv";
        } else if (arg == "--countdown_display") {
            active_display = "countdown";
        } else if (arg == "--countdown_sport") {
@@ -687,9 +715,9 @@ int main(int argc, char* argv[]) {
     ESPNParser parser;   // ESPN Parser Class
     WeatherParser weather_parser;   // Parser Class
 #ifdef MAC_STUB_MATRIX
-    SportsDisplay display(32, 64, 4, "adafruit-hat", active_display == "sports" || active_display == "rankings", scrolling);
+    SportsDisplay display(32, 64, 4, "adafruit-hat", active_display == "sports" || active_display == "rankings" || active_display == "apple-tv", scrolling);
 #else
-    SportsDisplay display(32, 64, 5, "adafruit-hat", active_display == "sports" || active_display == "rankings", scrolling);
+    SportsDisplay display(32, 64, 5, "adafruit-hat", active_display == "sports" || active_display == "rankings" || active_display == "apple-tv", scrolling);
 #endif
     WeatherDisplay weather_display(32, 64, 5, "adafruit-hat", active_display == "weather");
     CountdownDisplay countdown_display(32, 64, 5, "adafruit-hat", active_display == "countdown");

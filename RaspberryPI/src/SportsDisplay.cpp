@@ -847,6 +847,30 @@ void SportsDisplay::drawMessage(const std::string& message) {
     canvas = matrix->SwapOnVSync(canvas);
 }
 
+void SportsDisplay::drawNowPlaying(const std::string& title, const std::string& detail,
+                                   const std::string& state, long long elapsed_ms) {
+    canvas->Clear();
+    const int width = canvas->width();
+    const auto white = rgb_matrix::Color(255, 255, 255);
+    const auto blue = rgb_matrix::Color(120, 190, 255);
+    const std::string heading = state.empty() ? "APPLE TV" : "APPLE TV  |  " + state;
+    center_text(small_font, heading, 0, width, 7, blue);
+    const int title_width = getTextWidth(abbr_font, title);
+    if (title_width <= width) {
+        center_text(abbr_font, title, 0, width, 21, white);
+    } else {
+        const int cycle = title_width + 20;
+        const int offset = (elapsed_ms / 65) % cycle;
+        draw_text(abbr_font, title, -offset, 21, white);
+        draw_text(abbr_font, title, cycle - offset, 21, white);
+    }
+    if (!detail.empty()) {
+        const auto text = detail.substr(0, width / 5);
+        center_text(game_font, text, 0, width, 31, blue);
+    }
+    canvas = matrix->SwapOnVSync(canvas);
+}
+
 void SportsDisplay::invalidateCards(bool reset_layout) {
     competition_cards.clear();
     data_changed = true;

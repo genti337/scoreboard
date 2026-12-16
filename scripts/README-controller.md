@@ -68,6 +68,21 @@ cd RaspberryPI
 
 Rebuild the C++ executable and restart the controller service after installing this update.
 
+## Apple TV Now Playing
+
+This mode shows the title, artist or app, and playback state reported by a paired Apple TV on the same network as the Pi. Titles wider than the matrix scroll. Some apps provide only partial playback information.
+
+From the repo root on the Pi, install the optional dependency and run the [pyatv pairing wizard](https://pyatv.dev/documentation/atvremote/#set-up-a-device-with-wizard). Wake the Apple TV, select it in the wizard, and enter the PIN it displays.
+
+```sh
+.venv-controller/bin/python -m pip install 'pyatv>=0.14,<1'
+sudo .venv-controller/bin/python -c 'import asyncio; from pyatv.scripts.atvremote import main; loop = asyncio.new_event_loop(); asyncio.set_event_loop(loop); raise SystemExit(main())' --storage-filename /var/lib/scoreboard-controller/apple-tv.conf wizard
+```
+
+These commands assume the systemd controller service is installed. For a manually run controller, pair without `sudo` and use its state directory, such as `.controller/apple-tv.conf`. Keep the pairing file in that state directory.
+
+Rebuild with `make -C RaspberryPI` and restart with `./restart-gui.sh`. Select **Apple TV Now Playing** in the controller and click **Start Display**. If multiple paired devices are on the network, enter the Apple TV's device name.
+
 ## Start at boot
 
 Edit every `/home/pi/scoreboard` path in `scripts/systemd/scoreboard-controller.service` to match the Pi's checkout, then run:
