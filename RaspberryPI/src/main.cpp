@@ -476,7 +476,11 @@ void display_loop(std::atomic<bool>& running,
                 next_media_read = now + std::chrono::seconds(1);
                 std::ifstream file(apple_tv_status_path);
                 const auto status = json::parse(file, nullptr, false);
-                if (status.is_object()) {
+                if (!file.is_open()) {
+                    media_title = "Apple TV status unreadable";
+                    media_detail.clear();
+                    media_state.clear();
+                } else if (status.is_object()) {
                     const auto title = status.value("title", std::string{});
                     if (title != media_title) title_started = now;
                     media_title = title;

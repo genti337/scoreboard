@@ -75,9 +75,11 @@ This mode shows the title, artist or app, and playback state reported by a paire
 From the repo root on the Pi, install the optional dependency and run the [pyatv pairing wizard](https://pyatv.dev/documentation/atvremote/#set-up-a-device-with-wizard). Wake the Apple TV, select it in the wizard, and enter the PIN it displays.
 
 ```sh
-.venv-controller/bin/python -m pip install 'pyatv>=0.14,<1'
+.venv-controller/bin/python -m pip install 'pyatv>=0.14,<1' 'srptools==1.0.1'
 sudo .venv-controller/bin/python -c 'import asyncio; from pyatv.scripts.atvremote import main; loop = asyncio.new_event_loop(); asyncio.set_event_loop(loop); raise SystemExit(main())' --storage-filename /var/lib/scoreboard-controller/apple-tv.conf wizard
 ```
+
+The `srptools` pin avoids a pairing API incompatibility with pyatv 0.18.0. If the wizard reports an `SRPClientSession` argument error, rerun the install command and start the wizard again with the new PIN.
 
 These commands assume the systemd controller service is installed. For a manually run controller, pair without `sudo` and use its state directory, such as `.controller/apple-tv.conf`. Keep the pairing file in that state directory.
 
