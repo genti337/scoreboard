@@ -2,6 +2,8 @@ from flask import Flask, render_template_string, request, jsonify
 import subprocess
 import atexit
 import hmac
+import ipaddress
+import socket
 from importlib.util import find_spec
 import json
 import os
@@ -53,20 +55,32 @@ def controller_password(directory):
     return password
 
 
-def configure_access(host):
+def configure_access(host, lan_cidr=None):
     local = host in ("127.0.0.1", "::1", "localhost")
     app.config["TRUSTED_HOSTS"] = ["localhost", "127.0.0.1", "[::1]"] if local else None
-    app.config["CONTROLLER_PASSWORD"] = None if local else controller_password(STATE_DIR)
+    network = None
+    if lan_cidr and not local:
+        network = ipaddress.IPv4Network(lan_cidr)
+        if not network.is_private or ipaddress.IPv4Address(host) not in network:
+            raise ValueError("Password-free access requires a matching private LAN address.")
+        name = socket.gethostname().split(".")[0]
+        app.config["TRUSTED_HOSTS"] = [host, name, name + ".local"]
+    app.config["PASSWORDLESS_NETWORK"] = network
+    app.config["CONTROLLER_PASSWORD"] = None if local or network else controller_password(STATE_DIR)
 
 
 HOST = os.environ.get("SCOREBOARD_HOST", "127.0.0.1")
-configure_access(HOST)
+configure_access(HOST, os.environ.get("SCOREBOARD_PASSWORDLESS_LAN"))
 
 
 @app.before_request
 def protect_controller():
     password = app.config["CONTROLLER_PASSWORD"]
-    if password is None:
+    network = app.config["PASSWORDLESS_NETWORK"]
+    if network:
+        if not request.remote_addr or ipaddress.ip_address(request.remote_addr) not in network:
+            return jsonify(error="Home network only."), 403
+    elif password is None:
         if request.remote_addr not in ("127.0.0.1", "::1"):
             return jsonify(error="Local access only."), 403
     else:

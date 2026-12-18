@@ -41,6 +41,18 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.post("/start", {"NFL": "1", "city": ["bad\x00city"]}).status_code, 400)
         self.assertEqual(self.post("/get_game_time", ["bad"]).status_code, 400)
 
+    def test_passwordless_lan(self):
+        self.addCleanup(self.gui.configure_access, "127.0.0.1")
+        with patch.object(self.gui.socket, "gethostname", return_value="raspberrypi"):
+            self.gui.configure_access("10.0.0.78", "10.0.0.0/24")
+        url = "http://raspberrypi.local:5001"
+        lan = {"REMOTE_ADDR": "10.0.0.10"}
+        self.assertEqual(self.client.get(url + "/", environ_overrides=lan).status_code, 200)
+        self.assertEqual(self.client.post(url + "/stop", environ_overrides=lan).status_code, 403)
+        self.assertEqual(self.client.get(url + "/status", environ_overrides={"REMOTE_ADDR": "10.0.1.3"},
+                                         headers={"X-Forwarded-For": "10.0.0.10"}).status_code, 403)
+        self.assertEqual(self.client.get("http://other.example/", environ_overrides=lan).status_code, 400)
+
     def test_network_login_and_csrf(self):
         self.addCleanup(self.gui.configure_access, "127.0.0.1")
         self.gui.configure_access("0.0.0.0")
