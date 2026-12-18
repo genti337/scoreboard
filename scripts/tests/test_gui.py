@@ -14,7 +14,7 @@ class ControllerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.state = tempfile.TemporaryDirectory()
-        with patch.dict(os.environ, SCOREBOARD_STATE_DIR=cls.state.name):
+        with patch.dict(os.environ, SCOREBOARD_HOST="127.0.0.1", SCOREBOARD_STATE_DIR=cls.state.name):
             spec = importlib.util.spec_from_file_location('controller', Path(__file__).resolve().parents[1] / 'gui.py')
             cls.gui = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(cls.gui)
@@ -34,6 +34,27 @@ class ControllerTests(unittest.TestCase):
 
     def post(self, path, data):
         return self.client.post(path, json=data, headers=self.headers)
+
+    def test_local_boundary(self):
+        self.assertEqual(self.client.get("/", headers={"Host": "untrusted.example"}).status_code, 400)
+        self.assertEqual(self.client.get("/", environ_overrides={"REMOTE_ADDR": "192.0.2.1"}).status_code, 403)
+        self.assertEqual(self.post("/start", {"NFL": "1", "city": ["bad\x00city"]}).status_code, 400)
+        self.assertEqual(self.post("/get_game_time", ["bad"]).status_code, 400)
+
+    def test_network_login_and_csrf(self):
+        self.addCleanup(self.gui.configure_access, "127.0.0.1")
+        self.gui.configure_access("0.0.0.0")
+        path = Path(self.state.name, "controller-password")
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        auth = ("scoreboard", path.read_text().strip())
+        self.gui.configure_access("0.0.0.0")
+        for route in ("/", "/status", "/settings", "/temperature"):
+            self.assertEqual(self.client.get(route).status_code, 401)
+        self.assertEqual(self.client.get("/", auth=("scoreboard", "wrong")).status_code, 401)
+        self.assertEqual(self.client.get("/", auth=auth).status_code, 200)
+        self.assertEqual(self.post("/stop", {}).status_code, 401)
+        self.assertEqual(self.client.post("/stop", auth=auth).status_code, 403)
+        self.assertEqual(self.client.post("/stop", auth=auth, headers=self.headers).status_code, 200)
 
     def test_password_free_access_and_csrf_required(self):
         self.assertEqual(self.client.get('/').status_code, 200)

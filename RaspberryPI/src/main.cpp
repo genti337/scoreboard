@@ -42,38 +42,15 @@ std::string apple_tv_status_path;
 // C++17-safe alias for days
 using days = std::chrono::duration<long long, std::ratio<86400>>;
 
-static size_t WriteCallback(void* contents, size_t size, size_t nmemb, void* userp) {
-    ((std::string*)userp)->append((char*)contents, size * nmemb);
-    return size * nmemb;
-}
-
 bool getCoordinatesFromLocation(double& lat, double& lon) {
-    CURL* curl = curl_easy_init();
-    std::string response;
-
-    if (curl) {
-        curl_easy_setopt(curl, CURLOPT_URL, "http://ip-api.com/json/");
-        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteCallback);
-        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
-        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5L);
-        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 15L);
-        const auto result = curl_easy_perform(curl);
-        curl_easy_cleanup(curl);
-        if (result != CURLE_OK) return false;
-    }
-
-    auto j = json::parse(response, nullptr, false);
-    if (!j.is_object() || j.value("status", std::string()) != "success" ||
-        !j.contains("lat") || !j["lat"].is_number() ||
-        !j.contains("lon") || !j["lon"].is_number()) {
-        return false;
-    }
-    lat = j["lat"];
-    lon = j["lon"];
-    std::cout << "Detected location: " << j.value("city", std::string("Unknown"))
-              << " (" << lat << ", " << lon << ")" << std::endl;
-
-    return true;
+    FetchData geo("https://ipwho.is/?fields=success,latitude,longitude");
+    auto j = json::parse(geo.fetch(), nullptr, false);
+    if (!j.is_object() || j.value("success", false) != true ||
+        !j.contains("latitude") || !j["latitude"].is_number() ||
+        !j.contains("longitude") || !j["longitude"].is_number()) return false;
+    lat = j["latitude"];
+    lon = j["longitude"];
+    return lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
 }
 
 bool getCoordinatesFromCity(const std::string& city, double& lat, double& lon) {
@@ -83,7 +60,6 @@ bool getCoordinatesFromCity(const std::string& city, double& lat, double& lon) {
     if (!escaped) { curl_easy_cleanup(curl); return false; }
     std::string url = "https://nominatim.openstreetmap.org/search?format=json&limit=1&q=" + std::string(escaped);
 
-    std::cout << "Fetching coordinate URL: " << url << std::endl;
 
     curl_free(escaped);
     curl_easy_cleanup(curl);
@@ -196,7 +172,6 @@ void fetch_loop(std::atomic<bool>& running,
                     std::ostringstream url;
                     url << "https://api.weather.gov/points/" << std::fixed
                         << std::setprecision(4) << lat << "," << lon;
-                    std::cout << "Fetching Weather URL: " << url.str() << std::endl;
                     FetchData fetcher(url.str());
                     Weather forecast;
                     weather_parser.parseWeather(fetcher.fetch(), forecast);

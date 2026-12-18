@@ -8,3 +8,6 @@ images
 .controller/
 __pycache__/
 .venv-controller/
+controller-password
+apple-tv.conf
+bose-volume.json

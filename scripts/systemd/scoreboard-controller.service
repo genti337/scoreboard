@@ -10,6 +10,7 @@ Type=simple
 User=root
 WorkingDirectory=/home/pi/scoreboard/RaspberryPI
 ExecStart=/home/pi/scoreboard/.venv-controller/bin/python /home/pi/scoreboard/scripts/gui.py
+Environment=SCOREBOARD_HOST=0.0.0.0
 Environment=SCOREBOARD_STATE_DIR=/var/lib/scoreboard-controller
 StateDirectory=scoreboard-controller
 StateDirectoryMode=0700
@@ -21,6 +22,11 @@ UMask=0077
 ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=true
+NoNewPrivileges=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
 
 [Install]
 WantedBy=multi-user.target

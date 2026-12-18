@@ -64,9 +64,22 @@ def pick_smallest_logo_url(team_obj, dark_background=False):
     return logos_sorted[0].get("href")
 
 def fetch_image(url) -> Image.Image:
-    r = requests.get(url, timeout=20)
-    r.raise_for_status()
-    return Image.open(io.BytesIO(r.content)).convert("RGBA")
+    if not isinstance(url, str) or not url.startswith(("https://a.espncdn.com/", "https://a1.espncdn.com/",
+                                                        "https://a2.espncdn.com/", "https://a3.espncdn.com/",
+                                                        "https://a4.espncdn.com/")):
+        raise OSError("Unexpected ESPN logo origin")
+    data = io.BytesIO()
+    with requests.get(url, timeout=20, stream=True, allow_redirects=False) as response:
+        if response.status_code != 200:
+            raise OSError(f"Logo download returned HTTP {response.status_code}")
+        for chunk in response.iter_content(65536):
+            if data.tell() + len(chunk) > 8 * 1024 * 1024:
+                raise OSError("Logo exceeds 8 MiB")
+            data.write(chunk)
+    with Image.open(data, formats=("PNG", "JPEG", "WEBP", "GIF")) as image:
+        if max(image.size) > 4096:
+            raise OSError("Logo exceeds 4096 pixels per side")
+        return image.convert("RGBA")
 
 def crop_transparent_and_near_black(img: Image.Image, near_black_tol=8) -> Image.Image:
     # 1) Trim fully transparent borders

@@ -9,7 +9,7 @@ import re
 import sys
 from pathlib import Path
 import secrets
-import shlex
+from tempfile import NamedTemporaryFile
 import signal
 import threading
 from functools import wraps
@@ -40,10 +40,42 @@ COUNTDOWN_LABELS = {
 }
 
 
+def controller_password(directory):
+    path = directory / "controller-password"
+    if not path.exists():
+        with open(path, "x", opener=lambda name, flags: os.open(name, flags, 0o600)) as handle:
+            handle.write(secrets.token_urlsafe(24) + "\n")
+    if path.is_symlink() or path.stat().st_mode & 0o077:
+        raise RuntimeError("Controller password must be a private file (chmod 600).")
+    password = path.read_text().strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32,}", password):
+        raise RuntimeError("Invalid controller password file.")
+    return password
+
+
+def configure_access(host):
+    local = host in ("127.0.0.1", "::1", "localhost")
+    app.config["TRUSTED_HOSTS"] = ["localhost", "127.0.0.1", "[::1]"] if local else None
+    app.config["CONTROLLER_PASSWORD"] = None if local else controller_password(STATE_DIR)
+
+
+HOST = os.environ.get("SCOREBOARD_HOST", "127.0.0.1")
+configure_access(HOST)
+
+
 @app.before_request
 def protect_controller():
+    password = app.config["CONTROLLER_PASSWORD"]
+    if password is None:
+        if request.remote_addr not in ("127.0.0.1", "::1"):
+            return jsonify(error="Local access only."), 403
+    else:
+        auth = request.authorization
+        if not (auth and auth.type == "basic" and auth.username == "scoreboard"
+                and hmac.compare_digest((auth.password or "").encode(), password.encode())):
+            return jsonify(error="Sign in required."), 401, {"WWW-Authenticate": 'Basic realm="Scoreboard"'}
     if request.method not in ("GET", "HEAD", "OPTIONS"):
-        if not hmac.compare_digest(request.headers.get("X-CSRF-Token", ""), CSRF_TOKEN):
+        if not hmac.compare_digest(request.headers.get("X-CSRF-Token", "").encode(), CSRF_TOKEN.encode()):
             return jsonify(error="Page expired. Reload and try again."), 403
 
 
@@ -825,6 +857,9 @@ def validate_start(args):
     if mode not in ("sports", "weather", "countdown", "rankings", "apple-tv"):
         raise ValueError("Choose a valid display mode.")
     for key, value in args.items():
+        for item in value if isinstance(value, list) else [value]:
+            if isinstance(item, str) and not item.isprintable():
+                raise ValueError("Invalid control character.")
         if key in ("city", "conf", "celebration_team"):
             if not isinstance(value, list) or len(value) > 30 or any(not isinstance(item, str) or not item or len(item) > 100 for item in value):
                 raise ValueError(f"Invalid {key} selection.")
@@ -1012,7 +1047,7 @@ def start_app():
                     selection = {"team_id": team_id} if team_id else {}
                     match = find_next_game(team_abbr, sport, league, **selection)
                 except requests.RequestException as error:
-                    return jsonify(error=f"Unable to check the ESPN schedule: {error}"), 502
+                    return jsonify(error="Unable to check the ESPN schedule."), 502
                 except ValueError as error:
                     return jsonify(error=str(error)), 400
                 if match is None:
@@ -1055,8 +1090,7 @@ def start_app():
                 cmd += ["--conference", conf_entry]
 
         display_dir = ROOT / "RaspberryPI"
-        print(f"Launching display (uid={os.geteuid()}): "
-              f"cd {shlex.quote(str(display_dir))} && {shlex.join(cmd)}", flush=True)
+        print(f"Launching display mode {mode}", flush=True)
 
         try:
             process = subprocess.Popen(cmd, cwd=display_dir, start_new_session=True)
@@ -1066,7 +1100,7 @@ def start_app():
             except subprocess.TimeoutExpired:
                 pass
         except OSError as error:
-            return jsonify(running=False, error=f"Unable to start display: {error}"), 500
+            return jsonify(running=False, error="Unable to start display. Check the service log."), 500
     return jsonify(running=True, countdown_time=countdown_time) if countdown_time else jsonify(running=True)
 
 
@@ -1076,7 +1110,7 @@ def stop_app():
     try:
         stop_process()
     except (OSError, subprocess.SubprocessError) as error:
-        return jsonify(error=f"Unable to stop display: {error}"), 500
+        return jsonify(error="Unable to stop display. Check the service log."), 500
     return jsonify(running=False)
 
 
@@ -1109,9 +1143,14 @@ def settings():
             or any(not isinstance(value, (str, bool)) for value in data["fields"].values())):
         return jsonify(error="Invalid settings."), 400
     try:
-        temporary = SETTINGS_FILE.with_suffix(".tmp")
-        temporary.write_text(json.dumps(data))
-        temporary.replace(SETTINGS_FILE)
+        with NamedTemporaryFile(mode="w", dir=SETTINGS_FILE.parent, delete=False) as handle:
+            temporary = Path(handle.name)
+            try:
+                json.dump(data, handle)
+                handle.close()
+                temporary.replace(SETTINGS_FILE)
+            finally:
+                temporary.unlink(missing_ok=True)
     except OSError:
         return jsonify(error="Unable to save settings."), 500
     return jsonify(saved=True)
@@ -1140,7 +1179,7 @@ def get_temperature():
     except Exception as e:
         return jsonify({
             "temp_f": "N/A",
-            "error": str(e)
+            "error": "Temperature unavailable."
         })
 
 
@@ -1308,7 +1347,9 @@ def find_next_game(team_abbr, sport, league, timezone_name="US/Central", *, team
 @app.route("/get_game_time", methods=["POST"])
 def get_next_game_time():
     try:
-        data = request.get_json(silent=True) or {}
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify(success=False, error="Expected a JSON object."), 400
 
         team_name = str(data.get("team", "")).strip()
         team_abbr = str(data.get("abbr", "")).strip()
@@ -1365,7 +1406,7 @@ def get_next_game_time():
     except requests.RequestException as e:
         return jsonify({
             "success": False,
-            "error": f"Error contacting ESPN: {e}"
+            "error": "Error contacting ESPN."
         }), 502
     except ValueError as e:
         return jsonify(success=False, error=str(e)), 400
@@ -1373,7 +1414,7 @@ def get_next_game_time():
     except Exception as e:
         return jsonify({
             "success": False,
-            "error": f"Error fetching game: {e}"
+            "error": "Error fetching game."
         }), 500
 
 
@@ -1384,4 +1425,5 @@ if __name__ == "__main__":
 
     signal.signal(signal.SIGTERM, shutdown)
     from waitress import serve
-    serve(app, host=os.environ.get("SCOREBOARD_HOST", "0.0.0.0"), port=5001, threads=4)
+    serve(app, host=HOST, port=5001, threads=4,
+          max_request_body_size=app.config["MAX_CONTENT_LENGTH"], max_request_header_size=16384)

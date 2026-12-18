@@ -1,6 +1,6 @@
 # iPhone scoreboard controller
 
-The controller stays on your local network. No Tailscale, tunnel, router port forwarding, or cloud service is configured. Connect the iPhone to the same Wi-Fi as the Pi (the Pi can also use Ethernet on that LAN), then open `http://<pi-local-ip>:5001` in Safari. Network routing/firewall rules ultimately determine reachability; this is not a Wi-Fi identity check. Do not forward port 5001 from your router.
+Manual runs listen on the same computer only. The supplied Pi service enables network access with a separate randomly generated password. **HTTP sends this password without encryption.** Use direct HTTP only on a trusted private network. Never forward port 5001. For encrypted access, keep the Pi bound to `127.0.0.1` and use SSH port forwarding from your Mac (`ssh -N -L 5001:127.0.0.1:5001 username@raspberrypi.local`, then open `http://127.0.0.1:5001`). Loopback access trusts local processes, including SSH clients allowed to forward ports. Do not put an unauthenticated reverse proxy in front of it.
 
 ## Install on the Pi
 
@@ -19,11 +19,11 @@ For a manual run:
 
 On macOS, the controller launches the emulator directly without `sudo`. Run the controller from Terminal and open `http://localhost:5001` on the same Mac. On the Pi, the display command uses `sudo -n` when the controller is not root. It fails visibly if passwordless permission is unavailable. Use the boot service below for unattended hardware access instead of granting broad passwordless sudo access.
 
-Open the controller directly in Safari; no username or password is required. Devices that can reach the Pi on your LAN can control the display. CSRF protection remains enabled, and state-changing requests still require POST.
+For iPhone access, use the boot service below or explicitly set `SCOREBOARD_HOST` to the Pi’s LAN IP before launching. On the same Wi-Fi, open `http://<pi-local-ip>:5001` in Safari. Sign in as **scoreboard**. Read the generated password privately on the Pi with `sudo cat /var/lib/scoreboard-controller/controller-password` (manual runs use `.controller/controller-password`). To rotate it, stop the service, remove only that password file and restart the service. Keep the file private with mode 0600. CSRF protection still applies after login.
+
+**Upgrading an existing service** requires setting `Environment=SCOREBOARD_HOST=0.0.0.0` or the desired LAN IP under `[Service]` to retain iPhone access. Without it the controller defaults to loopback. Preserve your checkout paths and any local overrides. Reload systemd and restart the service after updating. Restarting stops an active display.
 
 In Sports mode, enable **Scroll scores** for scrolling instead of the static layout. The selection is saved with the other settings and applies the next time you start the display. Rankings scroll automatically. Enable **Only show live games** to hide upcoming and finished games in Sports mode (static or scrolling). If none of the selected games are live, the board displays “No live games” and keeps checking the full schedule for upcoming starts. Stop and Start to apply changes. Direct launches can use `--live-only`, for example `./espn_jsonc --nfl --scrolling --live-only`.
-
-Optionally set `SCOREBOARD_HOST` to the Pi's LAN address to bind only that interface. The default remains `0.0.0.0`, matching the original setup. Reserve the Pi's IP in your router for a stable bookmark.
 
 In Sports mode, select **Women's college volleyball** or **Men's college volleyball** and enable **Scroll scores** for the volleyball ticker. Match cards show sets won and points by set, or the start time for upcoming matches. Direct launches can use `./espn_jsonc --ncaavb --scrolling` or `./espn_jsonc --ncaamvb --scrolling`.
 
@@ -108,7 +108,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now scoreboard-controller
 ```
 
-The service runs as root because the LED matrix requires hardware access. It uses a read-only filesystem except its private state directory and temporary files. Restrict access to your trusted LAN. Stop any manually launched controller/display before starting it. Run one controller instance; status tracks only the display process it launched, not unrelated displays started from a terminal.
+Only trusted administrators should be able to write to the checkout, virtual environment and parent directories. The service runs as root because the LED matrix requires hardware access. It uses a read-only filesystem except its private state directory and temporary files. Restrict access to your trusted LAN. Stop any manually launched controller/display before starting it. Run one controller instance; status tracks only the display process it launched, not unrelated displays started from a terminal.
 
 Settings live in `/var/lib/scoreboard-controller` with the service, or `.controller` for manual runs. Copy `settings.json` between those directories if migrating saved selections. Settings persist across browser refreshes and controller restarts. A stopped display stays stopped; saved selections are applied when you press Start. The service restarts the controller after failures and starts it at boot; it does not automatically turn on the display.
 
@@ -152,7 +152,7 @@ Additional cities entered in the controller or with repeated `--city` arguments 
 From `RaspberryPI`:
 
 ```sh
-# Automatic IP-based location
+# Automatic IP-based location via HTTPS to ipwho.is (receives your public IP)
 sudo ./espn_jsonc --weather_display
 
 # League City as the default, with Dallas as an additional city
