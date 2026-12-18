@@ -35,6 +35,26 @@ class ControllerTests(unittest.TestCase):
     def post(self, path, data):
         return self.client.post(path, json=data, headers=self.headers)
 
+    def test_replace_display(self):
+        old = self.gui.process = Mock()
+        old.poll.return_value = None
+        new = Mock()
+        new.poll.return_value = None
+        new.wait.side_effect = subprocess.TimeoutExpired("display", 0.3)
+        headers = {**self.headers, "X-Replace-Display": "1"}
+        with patch.object(self.gui, "stop_process") as stop, patch.object(subprocess, "Popen", return_value=new):
+            self.assertEqual(self.client.post("/start", json={"mode": "bad"}, headers=headers).status_code, 400)
+            stop.assert_not_called()
+            self.assertEqual(self.client.post("/start", json={"NFL": "1"}, headers=headers).status_code, 200)
+            stop.assert_called_once()
+            self.assertEqual(self.client.get("/status").json["mode"], "nfl")
+            for flag in ("NCAAF", "NCAAB", "MLB", "NCAABS"):
+                result = self.client.post("/start", json={flag: "1"}, headers=headers)
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(self.client.get("/status").json["mode"], flag.lower())
+                self.assertIn("--" + flag.lower(), subprocess.Popen.call_args.args[0])
+        self.gui.process = None
+
     def test_local_boundary(self):
         self.assertEqual(self.client.get("/", headers={"Host": "untrusted.example"}).status_code, 400)
         self.assertEqual(self.client.get("/", environ_overrides={"REMOTE_ADDR": "192.0.2.1"}).status_code, 403)

@@ -983,7 +983,8 @@ def start_app():
     except ValueError as error:
         return jsonify(error=str(error)), 400
 
-    if not process or process.poll() is not None:
+    replace = request.headers.get("X-Replace-Display") == "1"
+    if replace or not process or process.poll() is not None:
         mlb = "MLB" in args
         nba = "NBA" in args
         ncaaf = "NCAAF" in args
@@ -1107,13 +1108,24 @@ def start_app():
         print(f"Launching display mode {mode}", flush=True)
 
         try:
+            # Resolve and validate the new display before stopping a working one.
+            if replace:
+                stop_process()
             process = subprocess.Popen(cmd, cwd=display_dir, start_new_session=True)
+            process.display_mode = mode
+            if mode == "sports":
+                selected = [key for key in ("NFL", "NBA", "MLB", "NCAAF", "NCAAB",
+                            "NCAABS", "NCAAVB", "NCAAMVB") if key in args]
+                if school == "NEB":
+                    process.display_mode = "nebraska"
+                elif not school and len(selected) == 1 and not args.get("celebration_preview"):
+                    process.display_mode = selected[0].lower()
             try:
                 code = process.wait(timeout=0.3)
                 return jsonify(running=False, error=f"Display exited at startup (code {code}). Check the controller log."), 500
             except subprocess.TimeoutExpired:
                 pass
-        except OSError as error:
+        except (OSError, subprocess.SubprocessError):
             return jsonify(running=False, error="Unable to start display. Check the service log."), 500
     return jsonify(running=True, countdown_time=countdown_time) if countdown_time else jsonify(running=True)
 
@@ -1132,7 +1144,8 @@ def stop_app():
 @locked
 def status():
     code = process.poll() if process else None
-    return jsonify(running=process is not None and code is None,
+    running = process is not None and code is None
+    return jsonify(running=running, mode=getattr(process, "display_mode", None) if running else None,
                    error=f"Display exited (code {code}). Check the controller log." if code else None)
 
 

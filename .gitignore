@@ -11,3 +11,5 @@ __pycache__/
 controller-password
 apple-tv.conf
 bose-volume.json
+
+.venv-siri/
