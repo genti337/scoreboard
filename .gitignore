@@ -12,3 +12,6 @@ controller-password
 apple-tv.conf
 bose-volume.json
 .venv-siri/
+
+/.music-stage/
+/.sport-stage/

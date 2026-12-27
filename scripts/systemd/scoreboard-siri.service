@@ -5,6 +5,8 @@ After=network.target
 [Service]
 WorkingDirectory=%h/apps/scoreboard
 EnvironmentFile=%h/.config/scoreboard-siri.env
+# Fail early so systemd retries if DHCP hasn't assigned the address yet.
+ExecStartPre=/usr/bin/python3 -c "import os, socket; socket.socket().bind((os.environ['SCOREBOARD_HOST'], 0))"
 ExecStart=%h/apps/scoreboard/.venv-siri/bin/python -u scripts/siri.py
 Restart=on-failure
 RestartSec=10
