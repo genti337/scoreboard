@@ -20,6 +20,11 @@ import pytz
 from datetime import datetime, timezone
 from werkzeug.exceptions import HTTPException
 
+if __name__ == "__main__" and not __package__:
+    import tv_sports
+else:
+    from scripts import tv_sports
+
 app = Flask(__name__)
 ROOT = Path(__file__).resolve().parents[1]
 STATE_DIR = Path(os.environ.get("SCOREBOARD_STATE_DIR", ROOT / ".controller"))
@@ -315,6 +320,15 @@ HTML = """
   <div id="apple-tv-wrapper" class="hidden">
     <label for="apple-tv-name">Apple TV name (optional)</label>
     <input type="text" id="apple-tv-name" maxlength="100" placeholder="Leave blank for one paired Apple TV">
+    <label for="tv-league">Sports display</label>
+    <select id="tv-league">
+      <option value="">Automatic from broadcast title</option>
+      {% for league, sport in tv_leagues.items() %}
+      <option value="{{ league }}">{{ sport[1] }}</option>
+      {% endfor %}
+    </select>
+    <select id="tv-game" aria-label="Game to display" class="hidden"></select>
+    <small>Pick a game to follow for this session if your app hides the title. Live scores may be ahead of your stream.</small>
   </div>
   <div id="temp">Temperature: Loading...</div>
 
@@ -417,11 +431,27 @@ HTML = """
       document.getElementById("celebration-results-note").textContent = !matches.length ? "No matching teams to add." :
         matches.length > 12 ? "Showing 12 of " + matches.length + " teams. Type to narrow the list." : "Select a team to add it.";
     }
+    const tvLeague = document.getElementById("tv-league");
+    const tvGame = document.getElementById("tv-game");
+    tvLeague.onchange = async () => {
+      const league = tvLeague.value;
+      tvGame.classList.toggle("hidden", !league);
+      tvGame.replaceChildren(new Option("Loading games...", ""));
+      if (!league) return;
+      try {
+        const games = await api("/tv-games/" + league);
+        if (tvLeague.value !== league) return;
+        tvGame.replaceChildren(new Option(games.length ? "Select a game" : "No games available", ""));
+        for (const game of games) tvGame.add(new Option(game.label, game.id));
+      } catch (error) {
+        if (tvLeague.value === league) tvGame.replaceChildren(new Option(error.message, ""));
+      }
+    };
     function collectSettings() {
       const fields = {};
       document.querySelectorAll("input[id], select[id]").forEach(el => {
         // Celebration checkboxes default to unchecked when the page loads.
-        if (el.id === "city-input" || el.id === "countdown-team-search" ||
+        if (el === tvLeague || el === tvGame || el.id === "city-input" || el.id === "countdown-team-search" ||
             (el.hasAttribute("data-celebration") && !el.checked)) return;
         fields[el.id] = el.type === "checkbox" ? el.checked : el.value;
       });
@@ -565,6 +595,10 @@ HTML = """
         }
         const params = new URLSearchParams(mlb + nba + ncaaf + ncaab + ncaabs + nfl + ncaafRankings + ncaabRankings + modeArg + cityArgs + confArgs + countdownArgs + celebrationArgs);
         if (mode === "apple-tv") params.set("apple_tv_name", document.getElementById("apple-tv-name").value.trim());
+        if (mode === "apple-tv" && tvLeague.value) {
+          if (!tvGame.value) throw new Error("Select a game or choose automatic matching.");
+          params.set("tv_game", tvLeague.value + ":" + tvGame.value);
+        }
         const school = document.getElementById("school-team").value.trim().toUpperCase();
         if (mode === "sports" && school) params.set("school_team", school);
         if (mode === "sports" && document.getElementById("ncaavb").checked) params.set("NCAAVB", "1");
@@ -879,6 +913,10 @@ def validate_start(args):
                 raise ValueError(f"Invalid {key} selection.")
         elif not isinstance(value, str) or len(value) > 200 or value.strip().startswith("-"):
             raise ValueError(f"Invalid {key} value.")
+    if args.get("tv_game"):
+        league, _, event = args["tv_game"].partition(":")
+        if league not in tv_sports.LEAGUES or not re.fullmatch("[0-9]{1,15}", event):
+            raise ValueError("Invalid TV game.")
     school = args.get("school_team", "").strip().upper()
     if school and not re.fullmatch(r"[A-Z0-9]{1,12}", school):
         raise ValueError("Enter a school abbreviation such as NEB.")
@@ -955,8 +993,19 @@ def celebration_catalog():
 
 @app.route("/")
 def index():
-    return render_template_string(HTML, csrf_token=CSRF_TOKEN, celebration_catalog=celebration_catalog(),
+    return render_template_string(HTML, tv_leagues=tv_sports.LEAGUES, csrf_token=CSRF_TOKEN, celebration_catalog=celebration_catalog(),
                                   countdown_labels=COUNTDOWN_LABELS, countdown_leagues=COUNTDOWN_LEAGUES)
+
+
+@app.route("/tv-games/<league>")
+def tv_games(league):
+    if league not in tv_sports.LEAGUES:
+        return jsonify(error="Unknown league."), 400
+    try:
+        return jsonify([dict(id=e["id"], label=e["name"] + " - " + e["status"]["type"]["shortDetail"])
+                        for e in tv_sports.games(league)])
+    except (requests.RequestException, KeyError, TypeError, ValueError):
+        return jsonify(error="Games unavailable. Try again later."), 502
 
 
 @app.route("/countdown-teams/<league>")
@@ -983,7 +1032,8 @@ def start_app():
     except ValueError as error:
         return jsonify(error=str(error)), 400
 
-    if not process or process.poll() is not None:
+    replace = request.headers.get("X-Replace-Display") == "1"
+    if replace or not process or process.poll() is not None:
         mlb = "MLB" in args
         nba = "NBA" in args
         ncaaf = "NCAAF" in args
@@ -1038,6 +1088,8 @@ def start_app():
                 return jsonify(error="Pair the Apple TV on the Pi before starting Now Playing."), 400
             cmd[-1:] = [sys.executable, str(ROOT / "scripts" / "apple_tv.py"), "--storage",
                         str(credentials), "--binary", cmd[-1], "--name", args.get("apple_tv_name", "").strip()]
+            if args.get("tv_game"):
+                cmd += ["--game", args["tv_game"]]
             conferences = []
 
         elif mode == "countdown":
@@ -1107,13 +1159,24 @@ def start_app():
         print(f"Launching display mode {mode}", flush=True)
 
         try:
+            # Resolve and validate the new display before stopping a working one.
+            if replace:
+                stop_process()
             process = subprocess.Popen(cmd, cwd=display_dir, start_new_session=True)
+            process.display_mode = mode
+            if mode == "sports":
+                selected = [key for key in ("NFL", "NBA", "MLB", "NCAAF", "NCAAB",
+                            "NCAABS", "NCAAVB", "NCAAMVB") if key in args]
+                if school == "NEB":
+                    process.display_mode = "nebraska"
+                elif not school and len(selected) == 1 and not args.get("celebration_preview"):
+                    process.display_mode = selected[0].lower()
             try:
                 code = process.wait(timeout=0.3)
                 return jsonify(running=False, error=f"Display exited at startup (code {code}). Check the controller log."), 500
             except subprocess.TimeoutExpired:
                 pass
-        except OSError as error:
+        except (OSError, subprocess.SubprocessError):
             return jsonify(running=False, error="Unable to start display. Check the service log."), 500
     return jsonify(running=True, countdown_time=countdown_time) if countdown_time else jsonify(running=True)
 
@@ -1132,7 +1195,8 @@ def stop_app():
 @locked
 def status():
     code = process.poll() if process else None
-    return jsonify(running=process is not None and code is None,
+    running = process is not None and code is None
+    return jsonify(running=running, mode=getattr(process, "display_mode", None) if running else None,
                    error=f"Display exited (code {code}). Check the controller log." if code else None)
 
 

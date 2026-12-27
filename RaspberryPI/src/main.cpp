@@ -8,6 +8,7 @@
 #include "../include/SportsPolling.hh"
 #include "../include/ProcessLifetime.hh"
 #include "../include/ScoringCelebrations.hh"
+#include "../include/NowPlayingCelebrations.hh"
 
 #include <iostream>
 #include <vector>
@@ -389,6 +390,17 @@ void display_loop(std::atomic<bool>& running,
     auto title_started = next_frame;
     std::string media_title = "Connecting to Apple TV", media_detail, media_state;
     int media_volume = -1;
+    Competition matchup;
+    ESPNParser media_parser;
+    json previous_game;
+    NowPlayingCelebrations media_celebrations;
+    bool matchup_changed = false;
+    int displayed_volume = -1;
+    bool is_game = false;
+    SportsDisplay::Music music;
+    bool is_music = false;
+    auto volume_until = next_frame;
+    auto position_at = next_frame;
     double media_progress = -1;
     ScrollClock scroll_clock(scroll_speed, next_frame);
     std::shared_ptr<const std::vector<Competition>> previous_competitions;
@@ -454,6 +466,8 @@ void display_loop(std::atomic<bool>& running,
                 std::ifstream file(apple_tv_status_path);
                 const auto status = json::parse(file, nullptr, false);
                 if (!file.is_open()) {
+                    is_game = false;
+                    is_music = false;
                     media_title = "Apple TV status unreadable";
                     media_detail.clear();
                     media_state.clear();
@@ -461,18 +475,92 @@ void display_loop(std::atomic<bool>& running,
                     media_progress = -1;
                 } else if (status.is_object()) {
                     const auto title = status.value("title", std::string{});
-                    if (title != media_title) title_started = now;
+                    const bool was_game = is_game;
+                    const auto game = status.find("game");
+                    is_game = game != status.end() && game->is_object();
+                    if (is_game && (!was_game || *game != previous_game)) {
+                        previous_game = *game;
+                        matchup_changed = true;
+                        auto read = [&](const char* key) { return game->value(key, std::string{}); };
+                        matchup.event_id = read("event_id");
+                        matchup.league = read("league");
+                        matchup.sport = read("label");
+                        matchup.shortDetail = read("clock");
+                        matchup.state = read("state");
+                        matchup.down_dist = read("extra");
+                        matchup.possession_id = read("possession");
+                        auto team = [&](Team& out, const std::string& prefix) {
+                            out.abbr = read((prefix + "_abbr").c_str());
+                            out.score = read((prefix + "_score").c_str());
+                            out.team_id = read((prefix + "_id").c_str());
+                            out.color = read((prefix + "_color").c_str());
+                            out.alt_color.clear();
+                        };
+                        team(matchup.AwayTeam, "away");
+                        team(matchup.HomeTeam, "home");
+                        if (game->contains("football") && (matchup.league == "nfl" || matchup.league == "college-football")) {
+                            const json board = {{"events", json::array({game->at("football")})}};
+                            std::vector<Competition> parsed;
+                            if (media_parser.parseESPNScoreboard(board.dump(), parsed, "football",
+                                    matchup.league, {}, nullptr) && parsed.size() == 2)
+                                matchup = parsed.back();
+                        }
+                        media_celebrations.update(matchup, game->value("drive", json{{"plays", json::array()}}));
+                    }
+                    const auto track = status.find("music");
+                    const bool was_music = is_music;
+                    is_music = track != status.end() && track->is_object();
+                    if (is_music) {
+                        const auto artist = track->value("artist", std::string{});
+                        const auto album = track->value("album", std::string{});
+                        const int position = track->value("position", -1);
+                        const bool changed = !was_music || title != media_title ||
+                            artist != music.artist || album != music.album;
+                        if (changed) title_started = now;
+                        if (changed || position != music.position || media_state != status.value("state", std::string{}))
+                            position_at = now;
+                        music = {artist, album, track->value("cover", std::string{}),
+                                 position, track->value("duration", -1)};
+                    } else if (title != media_title || was_music) title_started = now;
                     media_title = title;
                     media_detail = status.value("detail", std::string{});
                     media_state = status.value("state", std::string{});
                     const auto volume = status.find("volume");
+                    const int old_volume = media_volume;
                     media_volume = volume != status.end() && volume->is_number_integer() ? volume->get<int>() : -1;
+                    if (((is_music && was_music) || (is_game && was_game)) && old_volume >= 0 && media_volume != old_volume)
+                        volume_until = now + std::chrono::seconds(3);
                     const auto progress = status.find("progress");
                     media_progress = progress != status.end() && progress->is_number() ? progress->get<double>() : -1;
                 }
             }
-            display.drawNowPlaying(media_title, media_detail, media_state, media_volume, media_progress,
-                std::chrono::duration_cast<std::chrono::milliseconds>(now - title_started).count());
+            if (!is_game && !previous_game.is_null()) {
+                previous_game = nullptr;
+                media_celebrations.reset();
+            }
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - title_started).count();
+            if (is_game) {
+                const int volume = now < volume_until ? media_volume : -1;
+                long long animation_ms = 0;
+                const auto* event = volume < 0 ? media_celebrations.current(now, animation_ms) : nullptr;
+                if (event) {
+                    display.drawCelebration(*event, "../images/", animation_ms, NowPlayingCelebrations::duration_ms);
+                    matchup_changed = true;
+                    displayed_volume = -1;
+                } else if (matchup_changed || volume != displayed_volume) {
+                    display.drawMatchup(matchup, "../images/", volume,
+                        previous_game.value("away_timeouts", -1), previous_game.value("home_timeouts", -1));
+                    matchup_changed = false;
+                    displayed_volume = volume;
+                }
+            } else if (is_music) {
+                auto current = music;
+                if (media_state == "PLAYING" && music.position >= 0)
+                    current.position += std::min<long long>(3, std::chrono::duration_cast<std::chrono::seconds>(now - position_at).count());
+                display.drawMusic(current, media_title, media_state, now < volume_until ? media_volume : -1, elapsed);
+            } else {
+                display.drawNowPlaying(media_title, media_detail, media_state, media_volume, media_progress, elapsed);
+            }
         } else if (active_display == "rankings") {
             display.render_rankings(rankings, "../images/", scroll_pixels);
 //            std::this_thread::sleep_for(std::chrono::milliseconds(50));  // Fast update

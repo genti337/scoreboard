@@ -4,6 +4,7 @@ import argparse
 import asyncio
 from functools import partial
 import grp
+import io
 import json
 import math
 import os
@@ -14,6 +15,10 @@ import tempfile
 import unicodedata
 
 import pyatv
+if __package__:
+    from .tv_sports import SportsFeed, poll_game
+else:
+    from tv_sports import SportsFeed, poll_game
 from pyatv.const import FeatureName, FeatureState, OperatingSystem
 from pyatv.exceptions import NotSupportedError
 from pyatv.storage.file_storage import FileStorage
@@ -57,22 +62,99 @@ def playback_progress(playing):
     return min(position / duration, 1.0)
 
 
-def publish(path, title, detail="", state="", volume=None, progress=None, *, reader_group=None):
+def music_info(playing, app):
+    if not app or playing.device_state.name in ("Idle", "Stopped"):
+        return None
+    if ((app.identifier or "").lower() not in ("com.apple.tvmusic", "com.apple.music")
+            and (app.name or "").casefold() not in ("music", "apple music")):
+        return None
+    if not playing.title:
+        return None
+    info = {"artist": panel_text(playing.artist), "album": panel_text(playing.album)}
+    if playback_progress(playing) is not None:
+        info.update(position=int(playing.position), duration=int(playing.total_time))
+    return info
+
+
+def cover_pixels(data):
+    from PIL import Image, ImageOps
+    if not data or len(data) > 4 * 1024 * 1024:
+        return ""
+    if data[4:8] == b"ftyp":
+        # Apple Music can switch from JPEG to HEIC between songs.
+        from pillow_heif import open_heif
+        cover = open_heif(data)
+        if max(cover.size) > 4096:
+            return ""
+        image = cover.to_pillow()
+    else:
+        image = Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP"))
+    with image:
+        if max(image.size) > 4096:
+            return ""
+        return ImageOps.fit(image.convert("RGB"), (32, 32), Image.Resampling.LANCZOS).tobytes().hex()
+
+
+class AlbumCover:
+    def __init__(self):
+        self.track = None
+        self.task = None
+
+    def clear(self):
+        if self.task is not None:
+            self.task.cancel()
+        self.track = self.task = None
+
+    @staticmethod
+    async def fetch(metadata):
+        while True:
+            try:
+                art = await asyncio.wait_for(metadata.artwork(width=96), timeout=5)
+                if art:
+                    pixels = await asyncio.to_thread(cover_pixels, art.bytes)
+                    if pixels:
+                        return pixels
+            except Exception as error:
+                print(f"Album artwork unavailable ({type(error).__name__})", flush=True)
+            await asyncio.sleep(3)
+
+    def current(self, metadata, playing):
+        track = (playing.title, playing.artist, playing.album, playing.content_identifier)
+        if track != self.track:
+            self.clear()
+            self.track = track
+            self.task = asyncio.create_task(self.fetch(metadata))
+        # Only consume the current track's result, even if a cancelled request
+        # from a previous track finishes late.
+        return self.task.result() if self.task.done() else ""
+
+
+def publish(path, title, detail="", state="", volume=None, progress=None, *, reader_group=None, music=None, game=None):
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps({"title": title, "detail": detail, "state": state,
-                                     "volume": volume, "progress": progress}))
+                                     "volume": volume, "progress": progress, "music": music, "game": game}))
     if reader_group is not None:
         os.chown(temporary, -1, reader_group)
         temporary.chmod(0o640)
     temporary.replace(path)
 
 
+async def follow_game(update, selection):
+    league, event = selection.split(":")
+    update("Fetching game", "ESPN")
+    await poll_game(league, event, lambda game: update("Sports", game=game))
+    # Keep the final score on screen until the controller stops the display.
+    await asyncio.Event().wait()
+
+
 async def monitor(update, credentials, name, bose_configured=False):
+    sports = SportsFeed()
     loop = asyncio.get_running_loop()
     storage = FileStorage(str(credentials), loop)
     await storage.load()
     while True:
         atv = None
+        cover = AlbumCover()
         try:
             devices = await pyatv.scan(loop, timeout=4, storage=storage)
             matches = [device for device in devices if device.device_info.operating_system == OperatingSystem.TvOS
@@ -90,13 +172,26 @@ async def monitor(update, credentials, name, bose_configured=False):
                 except NotSupportedError:
                     app = None
                 title, detail, state = playback_text(playing, app)
+                music = music_info(playing, app)
+                if music is not None:
+                    music["cover"] = cover.current(atv.metadata, playing)
+                else:
+                    cover.clear()
+                broadcast = " ".join(filter(None, (title, panel_text(playing.series_name),
+                                                     panel_text(playing.artist)))) if state in ("PLAYING", "PAUSED") and not music else ""
+                game = sports.current(broadcast)
+                if game:
+                    music = None
                 update(title, detail, state, None if bose_configured else volume_level(atv),
-                       playback_progress(playing))
+                       playback_progress(playing), music, game)
+
                 await asyncio.sleep(3)
         except Exception as error:
             print(f"Apple TV connection unavailable ({type(error).__name__})", flush=True)
             update("Apple TV unavailable", "Retrying connection")
         finally:
+            cover.clear()
+            sports.current("")
             if atv is not None:
                 await asyncio.gather(*atv.close(), return_exceptions=True)
         await asyncio.sleep(5)
@@ -119,6 +214,7 @@ async def run(args):
         write_status = partial(publish, path, reader_group=reader_group)
         playback_details = ("Connecting to Apple TV", "", "")
         playback_fraction = None
+        track = matchup = None
         write_status(*playback_details)
         child = await asyncio.create_subprocess_exec(args.binary, "--apple-tv", str(path))
         exited = asyncio.create_task(child.wait())
@@ -131,13 +227,14 @@ async def run(args):
             nonlocal bose_volume
             if value != bose_volume:
                 bose_volume = value
-                write_status(*playback_details, volume=bose_volume, progress=playback_fraction)
+                write_status(*playback_details, volume=bose_volume, progress=playback_fraction, music=track, game=matchup)
 
-        def update_playback(title, detail="", state="", volume=None, progress=None):
-            nonlocal playback_details, playback_fraction
+        def update_playback(title, detail="", state="", volume=None, progress=None, music=None, game=None):
+            nonlocal playback_details, playback_fraction, track, matchup
+            track, matchup = music, game
             playback_details = (title, detail, state)
             playback_fraction = progress
-            write_status(*playback_details, volume=bose_volume if bose_configured else volume, progress=progress)
+            write_status(*playback_details, volume=bose_volume if bose_configured else volume, progress=progress, music=track, game=matchup)
 
         bose_task = None
         if bose_configured:
@@ -146,7 +243,9 @@ async def run(args):
                 bose_task = asyncio.create_task(monitor_volume(bose_config, set_bose_volume))
             except ImportError:
                 print("Install pybose in the controller environment to read Bose volume.", flush=True)
-        playback = asyncio.create_task(monitor(update_playback, args.storage, args.name, bose_configured))
+        source = (follow_game(update_playback, args.game) if args.game else
+                  monitor(update_playback, args.storage, args.name, bose_configured))
+        playback = asyncio.create_task(source)
         try:
             done, _ = await asyncio.wait({exited, stopped, playback}, return_when=asyncio.FIRST_COMPLETED)
             if playback in done:
@@ -172,5 +271,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--storage", required=True, type=Path)
     parser.add_argument("--binary", required=True)
+    parser.add_argument("--game", default="")
     parser.add_argument("--name", default="")
     raise SystemExit(asyncio.run(run(parser.parse_args())))

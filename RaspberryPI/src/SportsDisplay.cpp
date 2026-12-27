@@ -470,12 +470,40 @@ void SportsDisplay::draw_football(Competition& competition, int x_init, const st
     return;
 }
 
-void SportsDisplay::draw_football2(Competition& competition, int x_init, const std::string& images_dir) {
-    int x_offset = 0;
-    const int endzone_offset = 12;
-    const int field_width = 105;
-    const auto position = footballFieldPosition(competition);
+void SportsDisplay::drawLogoSlot(const Bitmap& logo, int slot, int width) {
+    if (logo.width > 0 && logo.height > 0) {
+        const double scale = std::min({1.0, double(width) / logo.width, 32.0 / logo.height});
+        const int w = std::max(1, int(std::round(scale * logo.width)));
+        const int h = std::max(1, int(std::round(scale * logo.height)));
+        for (int row = 0; row < h; ++row) {
+            const int sy = (2 * row + 1) * logo.height / (2 * h);
+            for (int col = 0; col < w; ++col) {
+                const int sx = (2 * col + 1) * logo.width / (2 * w);
+                const auto& pixel = logo.pixels[sy * logo.width + sx];
+                canvas->SetPixel(slot + (width - w) / 2 + col, (32 - h) / 2 + row,
+                                 pixel.r, pixel.g, pixel.b);
+            }
+        }
+    }
+}
 
+void SportsDisplay::draw_football2(Competition& competition, int x_init, const std::string& images_dir) {
+    drawFootballLayout(competition, x_init, images_dir, canvas->width());
+}
+
+void SportsDisplay::drawFootballLayout(Competition& competition, int x_init,
+                                       const std::string& images_dir, int logo_limit) {
+    auto logo = [&](const Team& team, int x) {
+        const auto path = teamLogoPath(images_dir, competition.league, team);
+        const auto& image = cachedImage(path);
+        if (image.width <= logo_limit) {
+            drawImageCentered(path, x, 0, 31);
+        } else {
+            drawLogoSlot(image, x, logo_limit);
+            max_display_x = x + logo_limit;
+        }
+    };
+    int x_offset = 0;
     // Reset the Maximum X
     max_display_x = -999;
 
@@ -484,7 +512,7 @@ void SportsDisplay::draw_football2(Competition& competition, int x_init, const s
         draw_text(font, std::to_string(competition.AwayTeam.rank), x_init, 8, rgb_matrix::Color(255, 255, 255));
     }
 
-    drawImageCentered(teamLogoPath(images_dir, competition.league, competition.AwayTeam), std::max(max_display_x, x_init), 0, 32);
+    logo(competition.AwayTeam, std::max(max_display_x, x_init));
     center_text_vertically(font, "vs", max_display_x, max_display_x+20, 0, 32, rgb_matrix::Color(255, 255, 255));
 
     if (competition.HomeTeam.rank < 99) {
@@ -492,7 +520,7 @@ void SportsDisplay::draw_football2(Competition& competition, int x_init, const s
         draw_text(font, std::to_string(competition.HomeTeam.rank), x_offset, 8, rgb_matrix::Color(255, 255, 255));
     }
 
-    drawImageCentered(teamLogoPath(images_dir, competition.league, competition.HomeTeam), max_display_x, 0, 32);
+    logo(competition.HomeTeam, max_display_x);
 
     // Team Abbreviations and Records
     x_offset = max_display_x + 8;
@@ -536,82 +564,7 @@ void SportsDisplay::draw_football2(Competition& competition, int x_init, const s
        max_display_x = std::max(max_display_x, possession_x + possession_icon.width);
 
        x_offset = max_display_x + 8;
-       drawImage(images_dir + "football_field.bmp", x_offset, 8);
-       const int field_right = max_display_x;
-
-       // Period
-       center_text(game_font,
-                   "Q" + competition.period + " " + competition.clock,
-                   x_offset,
-                   field_right,
-                   6,
-                   rgb_matrix::Color(255, 255, 255));
-
-       center_text(game_font,
-                   competition.down_dist,
-                   x_offset,
-                   field_right,
-                   15,
-                   rgb_matrix::Color(255, 255, 255));
-
-       if (position.valid) {
-           const auto& ball = cachedImage(images_dir + "football_small.bmp");
-           const int ball_center = x_offset + endzone_offset
-               + static_cast<int>(std::round(position.yards_from_left * field_width / 100.0));
-           drawImage(images_dir + "football_small.bmp", ball_center - ball.width / 2, 23);
-           const int yards = std::min(position.yards_from_left, 100 - position.yards_from_left);
-           const auto& team = position.away_possession ? competition.AwayTeam : competition.HomeTeam;
-           center_text(small_font, std::to_string(yards), ball_center - 5, ball_center + 5, 22,
-                       brighterHex(team.color, team.alt_color));
-           const auto arrow_path = images_dir + (position.away_possession ? "arrow_right.bmp" : "arrow_left.bmp");
-           const auto& arrow = cachedImage(arrow_path);
-           const int arrow_x = position.away_possession ? ball_center + (ball.width + 1) / 2 + 2
-               : ball_center - ball.width / 2 - arrow.width - 2;
-           drawImage(arrow_path, arrow_x, 23);
-       }
-       max_display_x = std::max(max_display_x, field_right);
-
-       // End zone colors
-       rgb_matrix::Color home_endzone =
-           brighterHex(competition.HomeTeam.color,
-                       competition.HomeTeam.alt_color);
-       rgb_matrix::Color away_endzone =
-           brighterHex(competition.AwayTeam.color,
-                       competition.AwayTeam.alt_color);
-
-       
-       // Coordinates within football_field2.bmp
-       const int left_endzone_x  = 6;
-       const int right_endzone_x = 119;
-       
-       const int endzone_width  = 5;
-       const int endzone_height = 4;
-       
-       const int field_y = 28;
-       
-       // Left end zone
-       for (int y = field_y; y < field_y + endzone_height; ++y) {
-           for (int x = x_offset + left_endzone_x;
-                x < x_offset + left_endzone_x + endzone_width;
-                ++x) {
-               canvas->SetPixel(x, y,
-                                away_endzone.r,
-                                away_endzone.g,
-                                away_endzone.b);
-           }
-       }
-       
-       // Right end zone
-       for (int y = field_y; y < field_y + endzone_height; ++y) {
-           for (int x = x_offset + right_endzone_x;
-                x < x_offset + right_endzone_x + endzone_width;
-                ++x) {
-               canvas->SetPixel(x, y,
-                                home_endzone.r,
-                                home_endzone.g,
-                                home_endzone.b);
-           }
-       }
+       drawFootballField(competition, x_offset, images_dir);
 
     // Post Game Display
     } else if (competition.state == "post") {
@@ -844,6 +797,288 @@ void SportsDisplay::draw_ranking(Team& ranking, int x_init, const std::string& i
 void SportsDisplay::drawMessage(const std::string& message) {
     canvas->Clear();
     center_text_vertically(font, message, 0, display_width, 0, canvas->height(), rgb_matrix::Color(255, 255, 255));
+    canvas = matrix->SwapOnVSync(canvas);
+}
+
+namespace {
+constexpr int footballWidth = 130;
+constexpr int yardX(int yards) { return 12 + (yards * 105 + 50) / 100; }
+}
+
+void SportsDisplay::drawFootballField(const Competition& game, int x_offset, const std::string& images_dir) {
+    using rgb_matrix::Color;
+    const auto position = footballFieldPosition(game);
+    const Color white(235, 248, 255), gold(255, 204, 35), blue(39, 156, 255);
+    const auto pixel = [&](int x, int y, Color color) {
+        canvas->SetPixel(x_offset + x, y, color.r, color.g, color.b);
+    };
+    const auto stripe = [&](int x, Color color) {
+        for (int y = 12; y <= 30; ++y) pixel(x, y, color);
+    };
+
+    // Reserve one row for the clock, down and distance, and field position.
+    const auto clock = "Q" + game.period + " " + game.clock;
+    const auto down = game.down_dist.substr(0, game.down_dist.find(" at "));
+    std::string spot;
+    if (position.valid) {
+        const int yards = position.yards_from_left;
+        const auto& side = yards < 50 ? game.AwayTeam : game.HomeTeam;
+        spot = yards == 50 ? "50" : side.abbr.substr(0, 4) + " " + std::to_string(std::min(yards, 100 - yards));
+    }
+    center_text(game_font, clock.substr(0, 9), x_offset, x_offset + 45, 8, white);
+    center_text(game_font, down.substr(0, 10), x_offset + 45, x_offset + 95, 8, gold);
+    center_text(game_font, spot, x_offset + 95, x_offset + footballWidth, 8, white);
+
+    const auto left = brighterHex(game.AwayTeam.color, game.AwayTeam.alt_color);
+    const auto right = brighterHex(game.HomeTeam.color, game.HomeTeam.alt_color);
+    for (int x = 1; x < footballWidth - 1; ++x) {
+        const bool light = ((x - yardX(0)) * 10 / 105) % 2 == 0;
+        const Color turf = light ? Color(6, 88, 47) : Color(3, 65, 38);
+        stripe(x, x < yardX(0) ? left : x > yardX(100) ? right : turf);
+        pixel(x, 11, Color(124, 174, 151));
+        pixel(x, 31, Color(124, 174, 151));
+    }
+    for (int yard = 0; yard <= 100; yard += 5) {
+        const int x = yardX(yard);
+        if (yard % 10 == 0)
+            stripe(x, yard % 50 == 0 ? Color(190, 218, 206) : Color(64, 137, 100));
+        for (int y : {12, 17, 26, 30}) pixel(x, y, Color(159, 207, 176));
+    }
+    if (position.valid) {
+        const int direction = position.away_possession ? 1 : -1;
+        const int ball = yardX(position.yards_from_left);
+        stripe(ball, blue);
+        const auto amp = down.find('&');
+        if (amp != std::string::npos) {
+            std::istringstream distance(down.substr(amp + 1));
+            int yards = 0;
+            if (distance >> yards && yards > 0 && yards <= 100) {
+                const int target = position.yards_from_left + direction * yards;
+                if (target > 0 && target < 100) stripe(yardX(target), gold);
+            }
+        }
+        const auto& icon = cachedImage(images_dir + "football_small.bmp");
+        const int bx = ball - icon.width / 2;
+        for (int y = 0; y < icon.height; ++y)
+            for (int x = 0; x < icon.width; ++x) {
+                const auto& p = icon.pixels[y * icon.width + x];
+                if (p.r || p.g || p.b)
+                    pixel(bx + x, 19 + y, Color(255, y == 2 ? 180 : 107, 38));
+            }
+        for (int dx = -2; dx <= 1; ++dx) pixel(ball + dx, 21, white);
+        for (int dy = -2; dy <= 2; ++dy)
+            pixel(ball + direction * (9 - std::abs(dy)), 21 + dy, white);
+    }
+    max_display_x = std::max(max_display_x, x_offset + footballWidth);
+}
+
+void SportsDisplay::drawCenteredFootball(Competition& game, const std::string& images_dir) {
+    draw_football2(game, 0, images_dir);
+    int limit = canvas->width();
+    const int overflow = game.game_display_width - canvas->width();
+    if (overflow > 0) {
+        const int away = cachedImage(teamLogoPath(images_dir, game.league, game.AwayTeam)).width;
+        const int home = cachedImage(teamLogoPath(images_dir, game.league, game.HomeTeam)).width;
+        const int budget = away + home - overflow;
+        limit = std::max(1, std::max(budget / 2, budget - std::min(away, home)));
+    }
+    const int centered_x = std::max(0, -overflow / 2);
+    canvas->Clear();
+    drawFootballLayout(game, centered_x, images_dir, limit);
+}
+
+void SportsDisplay::drawMatchup(Competition& game, const std::string& images_dir, int volume,
+                                int away_timeouts, int home_timeouts) {
+    const int width = canvas->width();
+    if (volume >= 0 && volume <= 100) {
+        canvas->Clear();
+        center_text(score_font, "VOLUME " + std::to_string(volume) + "%", 0, width, 14, 255, 255, 255);
+        const int margin = width / 8;
+        const int length = width - 2 * margin;
+        const int fill = (length * volume + 50) / 100;
+        for (int x = 0; x < length; ++x) {
+            if (x % 5 == 4) continue;
+            const auto color = x < fill ? rgb_matrix::Color(70, 218, 255) : rgb_matrix::Color(27, 42, 62);
+            for (int y = 20; y < 28; ++y)
+                canvas->SetPixel(margin + x, y, color.r, color.g, color.b);
+        }
+        canvas = matrix->SwapOnVSync(canvas);
+        return;
+    }
+    if (width < 224)
+        return drawNowPlaying(game.AwayTeam.abbr + " " + game.AwayTeam.score + " - " +
+            game.HomeTeam.score + " " + game.HomeTeam.abbr, game.shortDetail, game.state, volume, -1, 0);
+    canvas->Clear();
+    const rgb_matrix::Color white(255,255,255), muted(160,183,210);
+    const rgb_matrix::Color highlight = game.state == "in" ? rgb_matrix::Color(80,249,161) : muted;
+    const bool football = game.sport == "football" && game.state == "in";
+    const int field_width = football ? footballWidth : 0;
+    const int field_left = (width - field_width) / 2;
+    const int side_width = football ? field_left : 86;
+    const int logo_width = std::min(32, side_width - 32);
+    auto side = [&](const Team& team, bool home) {
+        const int x = home ? width - side_width : logo_width;
+        const int right = home ? width - logo_width : side_width;
+        const auto path = teamLogoPath(images_dir, game.league, team);
+        const auto& logo = cachedImage(path);
+        drawLogoSlot(logo, home ? width - logo_width : 0, logo_width);
+        auto color = team.color.size() == 6 ? colorFromHex(team.color) : muted;
+        color.r = std::max<int>(70, color.r);
+        color.g = std::max<int>(70, color.g);
+        color.b = std::max<int>(70, color.b);
+        const auto abbr = team.abbr.substr(0, (right - x) / 6);
+        const bool ranked = football && game.league == "college-football" && team.rank > 0 && team.rank <= 25;
+        const std::string rank = ranked ? "#" + std::to_string(team.rank) : "";
+        const int available = right - x - 2;
+        const int rank_width = ranked ? getTextWidth(game_font, rank) + 3 : 0;
+        const int room = available - rank_width;
+        const bool compact_record = getTextWidth(game_font, abbr + team.record) + 3 > room;
+        const auto& record_font = compact_record ? small_font : game_font;
+        int record_width = football && !team.record.empty() ? getTextWidth(record_font, team.record) + 3 : 0;
+        if (getTextWidth(game_font, abbr) + record_width > room) record_width = 0;
+        const bool compact_name = getTextWidth(abbr_font, abbr) + record_width > room;
+        const auto& name_font = compact_name ? game_font : abbr_font;
+        const int label_width = rank_width + getTextWidth(name_font, abbr) + record_width;
+        if ((!ranked && !record_width) || label_width > available) {
+            center_text(abbr_font, abbr, x, right, 11, white);
+        } else {
+            const int start = x + (right - x - label_width) / 2;
+            if (ranked) draw_text(game_font, rank, start, 10, rgb_matrix::Color(255, 204, 35));
+            draw_text(name_font, abbr, start + rank_width, compact_name ? 10 : 11, white);
+            if (record_width)
+                draw_text(record_font, team.record, start + label_width - record_width + 3, 10, muted);
+        }
+        center_text(score_font, team.score.substr(0,6), x, right, 28, white);
+        const int mid = (x + right) / 2;
+        const int timeouts = home ? home_timeouts : away_timeouts;
+        if (football && timeouts >= 0 && timeouts <= 3) {
+            // Keep team colors on the edges and use equal brightness for both teams' indicators.
+            for (int i = x + 5; i < right - 5; ++i)
+                if (std::abs(i - mid) >= 14) canvas->SetPixel(i, 14, color.r, color.g, color.b);
+            for (int n = 0; n < 3; ++n) {
+                const auto bar = n < timeouts ? white : rgb_matrix::Color(33, 41, 53);
+                for (int dx = -3; dx <= 3; ++dx)
+                    for (int y = 13; y <= 15; ++y)
+                        canvas->SetPixel(mid + (n - 1) * 9 + dx, y, bar.r, bar.g, bar.b);
+            }
+        } else {
+            for (int i = x+5; i < right-5; ++i) canvas->SetPixel(i, 14, color.r, color.g, color.b);
+        }
+        if (!game.possession_id.empty() && game.possession_id == team.team_id) {
+            for (int i = mid-8; i < mid+8; ++i) canvas->SetPixel(i, 31, 255, 200, 40);
+        }
+    };
+    side(game.AwayTeam, false);
+    side(game.HomeTeam, true);
+    if (football) {
+        if (game.clock == "Half" || game.down_dist == "Half" || game.shortDetail == "Halftime")
+            center_text_vertically(abbr_font, "Halftime", field_left, width - field_left, 0, 32, white);
+        else
+            drawFootballField(game, field_left, images_dir);
+        canvas = matrix->SwapOnVSync(canvas);
+        return;
+    }
+    const int chars = (width - 174) / 5;
+    center_text(game_font, game.sport.substr(0,chars), 86, width-86, 8, highlight);
+    if (getTextWidth(abbr_font, game.shortDetail) <= width - 174)
+        center_text(abbr_font, game.shortDetail, 86, width-86, 21, white);
+    else
+        center_text(small_font, game.shortDetail.substr(0,(width-174)/4), 86, width-86, 19, white);
+    center_text(game_font, game.down_dist.substr(0,chars), 86, width-86, 31, muted);
+    canvas = matrix->SwapOnVSync(canvas);
+}
+
+void SportsDisplay::drawMusic(const Music& music, const std::string& title,
+                              const std::string& state, int volume, long long elapsed_ms) {
+    const int width = canvas->width();
+    if (width < 128 || canvas->height() < 32)
+        return drawNowPlaying(title, music.artist, state, volume, -1, elapsed_ms);
+    canvas->Clear();
+    const rgb_matrix::Color white(255, 255, 255);
+    if (last_cover != music.cover) {
+        last_cover = music.cover;
+        cover_pixels.clear();
+        music_accent = {255, 78, 112};
+        if (last_cover.size() == 32 * 32 * 6 &&
+            last_cover.find_first_not_of("0123456789abcdef") == std::string::npos) {
+            auto digit = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+            auto channel = [&](int i) -> uint8_t {
+                return digit(last_cover[i]) * 16 + digit(last_cover[i+1]);
+            };
+            // Favor saturated pixels and lift dark colors for legibility.
+            int red = 0, green = 0, blue = 0;
+            for (int i = 0; i < 32 * 32 * 6; i += 6) {
+                Display::Pixel pixel{channel(i), channel(i+2), channel(i+4)};
+                cover_pixels.push_back(pixel);
+                const int weight = std::max({pixel.r, pixel.g, pixel.b}) -
+                                   std::min({pixel.r, pixel.g, pixel.b});
+                red += weight * pixel.r;
+                green += weight * pixel.g;
+                blue += weight * pixel.b;
+            }
+            const double peak = std::max({red, green, blue});
+            if (peak > 0) music_accent = rgb_matrix::Color(
+                85 + 170.0 * red / peak, 85 + 170.0 * green / peak, 85 + 170.0 * blue / peak);
+        }
+    }
+    const auto accent = music_accent;
+    auto line = [&](auto& face, const std::string& text, int y, rgb_matrix::Color color) {
+        const int length = getTextWidth(face, text);
+        const int cycle = length + 24;
+        const bool scroll = length > width - 38;
+        const int shift = scroll ? std::max(0LL, elapsed_ms - 1300) / 50 % cycle : 0;
+        draw_text(face, text, 37 - shift, y, color);
+        if (scroll) draw_text(face, text, 37 + cycle - shift, y, color);
+    };
+    line(abbr_font, title, 10, white);
+    std::string detail = music.artist;
+    if (!music.album.empty()) detail += (detail.empty() ? "" : "  /  ") + music.album;
+    line(game_font, detail.empty() ? "Apple Music" : detail, 21, accent);
+
+    // Paint the tile last to mask scrolling text at the left edge.
+    for (int y = 0; y < 32; ++y) {
+        for (int x = 0; x < 37; ++x) {
+            Display::Pixel p{0, 0, 0};
+            if (x < 32 && !cover_pixels.empty()) p = cover_pixels[y*32+x];
+            else if (x < 32) {
+                const int top = 9 - (x - 11) / 4;
+                const bool note = (x >= 11 && x <= 23 && y >= top &&
+                    (y < top + 4 || (x <= 12 && y <= 23) || (x >= 22 && y <= 20))) ||
+                    (x-9)*(x-9) + (y-23)*(y-23) <= 10 ||
+                    (x-20)*(x-20) + (y-20)*(y-20) <= 10;
+                p = note ? Display::Pixel{255,255,255} : Display::Pixel{245, uint8_t(86-2*y), uint8_t(125-y)};
+            }
+            canvas->SetPixel(x, y, p.r, p.g, p.b);
+        }
+    }
+    for (int i = 0; i < 4; ++i) {
+        const int height = state == "PLAYING" ?
+            2 + int(5 * std::abs(std::sin(elapsed_ms / 240.0 + i * 2))) : (i % 2 ? 0 : 7);
+        for (int y = 0; y < height; ++y)
+            for (int x = 37 + 3*i; x < 39 + 3*i; ++x)
+                canvas->SetPixel(x, 30-y, accent.r, accent.g, accent.b);
+    }
+    auto clock_text = [](int seconds) {
+        return std::to_string(seconds / 60) + (seconds % 60 < 10 ? ":0" : ":") +
+               std::to_string(seconds % 60);
+    };
+    const bool show_volume = volume >= 0 && volume <= 100;
+    if (show_volume || (music.duration > 0 && music.position >= 0)) {
+        const int pos = std::min(music.position, music.duration);
+        const auto left = show_volume ? "VOL " + std::to_string(volume) + "%" : clock_text(pos);
+        const auto right = show_volume ? "" : "-" + clock_text(music.duration - pos);
+        const int end = width - 2 - getTextWidth(game_font, right);
+        draw_text(game_font, left, 52, 31, white);
+        draw_text(game_font, right, end, 31, white);
+        const int start = 56 + getTextWidth(game_font, left);
+        const double fraction = show_volume ? volume / 100.0 : double(pos) / music.duration;
+        const int marker = start + std::lround((end - 5 - start) * fraction);
+        for (int x = start; x < end - 4; ++x) {
+            const auto color = x == marker ? white : x < marker ? accent : rgb_matrix::Color(45,45,55);
+            for (int y = 27; y <= 28; ++y)
+                canvas->SetPixel(x, y, color.r, color.g, color.b);
+        }
+    } else draw_text(game_font, "APPLE MUSIC  /  " + state, 52, 31, white);
     canvas = matrix->SwapOnVSync(canvas);
 }
 
@@ -1090,15 +1325,7 @@ void SportsDisplay::draw(std::vector<Competition>& competitions, const std::stri
            } else if (selected.sport == "baseball" && !selected.sports_logo_comp) {
               draw_baseball(competitions[competition_index[1]], 0, images_dir);
            } else if (selected.sport == "football" && !selected.sports_logo_comp) {
-              draw_football2(competitions[competition_index[1]], 0, images_dir);
-
-              int display_width = max_display_x;
-              int centered_x = (canvas->width() - display_width) / 2;
-
-              // Clear the Canvas for Update
-              canvas->Clear();
-
-              draw_football2(competitions[competition_index[1]], centered_x, images_dir);
+              drawCenteredFootball(competitions[competition_index[1]], images_dir);
            }
 
            canvas = matrix->SwapOnVSync(canvas);

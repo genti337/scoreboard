@@ -37,11 +37,26 @@ public:
     void draw(std::vector<Competition>& competitions, const std::string& images_dir, int scroll_pixels = 1);
     void invalidateCards(bool reset_layout = false);
     void drawMessage(const std::string& message);
+    struct Music {
+        std::string artist, album, cover;
+        int position = -1, duration = -1;
+    };
+    void drawMatchup(Competition& game, const std::string& images_dir, int volume,
+                     int away_timeouts = -1, int home_timeouts = -1);
+    void drawMusic(const Music& music, const std::string& title, const std::string& state,
+                   int overlay_volume, long long elapsed_ms);
     void drawNowPlaying(const std::string& title, const std::string& detail,
                         const std::string& state, int volume, double progress, long long elapsed_ms);
     void render_rankings(std::vector<Team>& rankings, const std::string& images_dir, int scroll_pixels = 1);
 
 private:
+    void drawCenteredFootball(Competition& game, const std::string& images_dir);
+    void drawFootballField(const Competition& competition, int x_offset, const std::string& images_dir);
+    void drawFootballLayout(Competition& game, int x, const std::string& images_dir, int logo_limit);
+    void drawLogoSlot(const Bitmap& logo, int slot, int width);
+    std::string last_cover;
+    std::vector<Display::Pixel> cover_pixels;
+    rgb_matrix::Color music_accent{255, 78, 112};
     struct Card {
         int width = 0;
         std::vector<Display::Pixel> pixels;
