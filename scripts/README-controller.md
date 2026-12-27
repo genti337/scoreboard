@@ -176,3 +176,26 @@ Forecasts refresh every five minutes. Failed refreshes retry after 30 seconds an
 The review corrected a weekly-extremes bug in the old “today” H/L calculation, null precipitation handling, night/day pairing, clipped layouts, and ambiguous temperature labeling. A forecast provider change by itself does not demonstrate better accuracy. Nearby observations are optional and refresh with the forecast cycle. A missing station response does not discard the forecasts. Station readings can differ from conditions at your exact address, and NWS notes that quality-control processing can delay observations by about 20 minutes. Cached observations automatically stop displaying when they exceed the 90-minute age limit. Comparing stored forecasts against local observations over several weeks would be the useful way to judge provider accuracy for your location.
 
 Run the weather parser and headless layout checks on the Mac with `make -C RaspberryPI test-weather`.
+
+## Optional Siri and HomePod control
+
+The HomeKit bridge runs as a normal Pi user and talks to the controller through its existing LAN interface. It requires the password-free LAN configuration above, a reserved Pi IPv4 address and the updated controller. Keep the existing CSRF check enabled. Use only on a trusted LAN. Do not forward ports 5001 or 51826.
+
+From the Pi checkout at `~/apps/scoreboard`, replace the example address with the controller's LAN address.
+
+```sh
+python3 -m venv .venv-siri
+.venv-siri/bin/pip install -r scripts/requirements-siri.txt
+mkdir -p ~/.config
+echo SCOREBOARD_HOST=192.0.2.1 > ~/.config/scoreboard-siri.env
+systemctl --user link "$PWD/scripts/systemd/scoreboard-siri.service"
+systemctl --user daemon-reload
+systemctl --user enable --now scoreboard-siri
+sudo loginctl enable-linger "$USER"
+```
+
+On the Pi, privately read the current setup code with `cat ~/.local/state/scoreboard-siri/pairing-code`. In Apple Home choose Add Accessory, More Options and Scoreboard Bridge, then enter the code. This DIY bridge may show an uncertified accessory warning. Keep the state directory private. The code may change when an unpaired service restarts.
+
+Scoreboard starts the saved web selections and stops any display. NFL Scores, Nebraska Scores, College Football Scores, College Basketball Scores (men’s), MLB Scores and College Baseball Scores use saved scrolling, live-only and celebration preferences. Each league switch selects just that league, ignoring saved school and conference filters. Weather Board, Now Playing Board and Game Day use saved cities, Apple TV and countdown selections. Configure a valid countdown first. Starting a preset replaces the running display without saving the preset to the GUI. Turning off an inactive preset leaves other modes running. Home checks the actual display every three seconds. If a command fails, try the selection in the GUI to see validation errors.
+
+Use `systemctl --user status scoreboard-siri` to check it or `systemctl --user disable --now scoreboard-siri` to stop it. Leave lingering enabled if another service needs it.
