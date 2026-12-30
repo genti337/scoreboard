@@ -129,9 +129,9 @@ class AlbumCover:
         return self.task.result() if self.task.done() else ""
 
 
-def publish(path, title, detail="", state="", volume=None, progress=None, *, reader_group=None, music=None, game=None):
+def publish(path, title, detail="", state="", volume=None, progress=None, *, reader_group=None, music=None, game=None, app="", remaining=-1):
     temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps({"title": title, "detail": detail, "state": state,
+    temporary.write_text(json.dumps({"title": title, "app": app, "remaining": remaining, "detail": detail, "state": state,
                                      "volume": volume, "progress": progress, "music": music, "game": game}))
     if reader_group is not None:
         os.chown(temporary, -1, reader_group)
@@ -182,8 +182,13 @@ async def monitor(update, credentials, name, bose_configured=False):
                 game = sports.current(broadcast)
                 if game:
                     music = None
+                source = panel_text(app.name) if app and state not in ("IDLE", "STOPPED") else ""
+                if source and detail == source:
+                    detail = ""
+                progress = playback_progress(playing)
+                remaining = -1 if progress is None else max(0, math.ceil(playing.total_time - playing.position))
                 update(title, detail, state, None if bose_configured else volume_level(atv),
-                       playback_progress(playing), music, game)
+                       progress, music, game, source, remaining)
 
                 await asyncio.sleep(3)
         except Exception as error:
@@ -214,6 +219,8 @@ async def run(args):
         write_status = partial(publish, path, reader_group=reader_group)
         playback_details = ("Connecting to Apple TV", "", "")
         playback_fraction = None
+        current_app = ""
+        seconds_left = -1
         track = matchup = None
         write_status(*playback_details)
         child = await asyncio.create_subprocess_exec(args.binary, "--apple-tv", str(path))
@@ -227,14 +234,17 @@ async def run(args):
             nonlocal bose_volume
             if value != bose_volume:
                 bose_volume = value
-                write_status(*playback_details, volume=bose_volume, progress=playback_fraction, music=track, game=matchup)
+                write_status(*playback_details, volume=bose_volume, progress=playback_fraction, music=track, game=matchup, app=current_app, remaining=seconds_left)
 
-        def update_playback(title, detail="", state="", volume=None, progress=None, music=None, game=None):
-            nonlocal playback_details, playback_fraction, track, matchup
+        def update_playback(title, detail="", state="", volume=None, progress=None, music=None, game=None, app="", remaining=-1):
+            nonlocal playback_details, playback_fraction, track, matchup, current_app
+            nonlocal seconds_left
+            seconds_left = remaining
+            current_app = app
             track, matchup = music, game
             playback_details = (title, detail, state)
             playback_fraction = progress
-            write_status(*playback_details, volume=bose_volume if bose_configured else volume, progress=progress, music=track, game=matchup)
+            write_status(*playback_details, volume=bose_volume if bose_configured else volume, progress=progress, music=track, game=matchup, app=current_app, remaining=seconds_left)
 
         bose_task = None
         if bose_configured:

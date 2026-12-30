@@ -388,7 +388,7 @@ void display_loop(std::atomic<bool>& running,
     auto next_weather_frame = next_frame;
     auto next_media_read = next_frame;
     auto title_started = next_frame;
-    std::string media_title = "Connecting to Apple TV", media_detail, media_state;
+    std::string media_title = "Connecting to Apple TV", media_detail, media_state, media_app;
     int media_volume = -1;
     Competition matchup;
     ESPNParser media_parser;
@@ -402,6 +402,8 @@ void display_loop(std::atomic<bool>& running,
     auto volume_until = next_frame;
     auto position_at = next_frame;
     double media_progress = -1;
+    int media_remaining = -1;
+    auto remaining_at = title_started;
     ScrollClock scroll_clock(scroll_speed, next_frame);
     std::shared_ptr<const std::vector<Competition>> previous_competitions;
     std::shared_ptr<const std::vector<Weather>> previous_weather;
@@ -522,7 +524,13 @@ void display_loop(std::atomic<bool>& running,
                         music = {artist, album, track->value("cover", std::string{}),
                                  position, track->value("duration", -1)};
                     } else if (title != media_title || was_music) title_started = now;
+                    const int remaining = status.value("remaining", -1);
+                    if (remaining != media_remaining || title != media_title ||
+                        media_state != status.value("state", std::string{}))
+                        remaining_at = now;
+                    media_remaining = remaining;
                     media_title = title;
+                    media_app = status.value("app", std::string{});
                     media_detail = status.value("detail", std::string{});
                     media_state = status.value("state", std::string{});
                     const auto volume = status.find("volume");
@@ -559,7 +567,12 @@ void display_loop(std::atomic<bool>& running,
                     current.position += std::min<long long>(3, std::chrono::duration_cast<std::chrono::seconds>(now - position_at).count());
                 display.drawMusic(current, media_title, media_state, now < volume_until ? media_volume : -1, elapsed);
             } else {
-                display.drawNowPlaying(media_title, media_detail, media_state, media_volume, media_progress, elapsed);
+                int left = media_remaining;
+                if (left >= 0 && media_state == "PLAYING") {
+                    const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(now - remaining_at).count();
+                    left = std::max(0, left - static_cast<int>(std::min<long long>(3, seconds)));
+                }
+                display.drawNowPlaying(media_title, media_detail, media_state, media_volume, media_progress, elapsed, media_app, left);
             }
         } else if (active_display == "rankings") {
             display.render_rankings(rankings, "../images/", scroll_pixels);

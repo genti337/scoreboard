@@ -46,7 +46,7 @@ public:
     void drawMusic(const Music& music, const std::string& title, const std::string& state,
                    int overlay_volume, long long elapsed_ms);
     void drawNowPlaying(const std::string& title, const std::string& detail,
-                        const std::string& state, int volume, double progress, long long elapsed_ms);
+                        const std::string& state, int volume, double progress, long long elapsed_ms, const std::string& app_name = "", int remaining = -1);
     void render_rankings(std::vector<Team>& rankings, const std::string& images_dir, int scroll_pixels = 1);
 
 private:

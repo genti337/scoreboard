@@ -1083,54 +1083,90 @@ void SportsDisplay::drawMusic(const Music& music, const std::string& title,
 }
 
 void SportsDisplay::drawNowPlaying(const std::string& title, const std::string& detail,
-                                   const std::string& state, int volume, double progress, long long elapsed_ms) {
+                                   const std::string& state, int volume, double progress, long long elapsed_ms, const std::string& app_name, int remaining) {
     canvas->Clear();
     const int width = canvas->width();
-    const auto white = rgb_matrix::Color(255, 255, 255);
-    const auto blue = rgb_matrix::Color(120, 190, 255);
-    const std::string heading = state.empty() ? "APPLE TV" : "APPLE TV  |  " + state;
+    using rgb_matrix::Color;
+    const Color white(255,255,255), secondary(159,199,240);
+    const bool paused = state == "PAUSED";
+    const Color accent = paused ? Color(255,166,42) : Color(48,225,189);
+    auto pixel = [&](int x, int y, Color c) {
+        canvas->SetPixel(x, y, c.r, c.g, c.b);
+    };
+    std::string status = state.empty() ? "READY" : state;
+    std::string countdown;
+    if (remaining >= 0 && progress >= 0 && progress <= 1) {
+        auto two = [](int n) { return std::to_string(100 + n).substr(1); };
+        countdown = "-";
+        if (remaining >= 3600) countdown += std::to_string(remaining / 3600) + ":";
+        countdown += two(remaining / 60 % 60) + ":" + two(remaining % 60);
+    }
+    const int sx = (width - getTextWidth(small_font, status)) / 2;
+    const int timer_x = width - 4 - 7 * static_cast<int>(countdown.size());
+    const int footer_width = countdown.empty() ? width : timer_x - 4;
+    const auto limit = static_cast<size_t>(std::max(1, (sx - 18) / 4));
+    auto source = app_name.empty() ? std::string("APPLE TV") : app_name;
+    if (source.size() > limit) source = source.substr(0, limit - 1) + "~";
+    const bool large_source = getTextWidth(font, source) <= sx - 18;
+    draw_text(large_source ? font : small_font, source, 4, large_source ? 7 : 6, secondary);
+    draw_text(small_font, status, sx, 6, accent);
+    for (int y = -2; y <= 2; ++y) {
+        for (int x = 0; x < 5; ++x) {
+            if (paused ? x != 2 : state == "PLAYING" ? x <= 4 - 2 * std::abs(y) : true)
+                pixel(sx - 9 + x, 4 + y, accent);
+        }
+    }
     if (volume >= 0 && volume <= 100) {
-        const int bar_width = std::min(52, width / 4);
-        const int bar_x = width - bar_width - 2;
-        const std::string volume_label = "VOL " + std::to_string(volume) + "%";
-        const int label_x = bar_x - getTextWidth(small_font, volume_label) - 4;
-        center_text(small_font, heading, 0, label_x - 4, 7, blue);
-        draw_text(small_font, volume_label, label_x, 7, blue);
-        const int fill = ((bar_width - 2) * volume + 50) / 100;
-        for (int y = 1; y <= 7; ++y) {
-            for (int x = 0; x < bar_width; ++x) {
-                const bool edge = x == 0 || x == bar_width - 1 || y == 1 || y == 7;
-                const auto color = edge ? rgb_matrix::Color(55, 85, 110) :
-                                         x <= fill ? blue : rgb_matrix::Color(0, 0, 0);
-                canvas->SetPixel(bar_x + x, y, color.r, color.g, color.b);
+        const auto label = "VOL " + std::to_string(volume) + "%";
+        draw_text(small_font, label, width - 43 - getTextWidth(small_font, label), 6, secondary);
+        for (int i = 0; i < 12; ++i)
+            for (int y = 3; y <= 6; ++y)
+                for (int dx = 0; dx < 2; ++dx)
+                    pixel(width - 39 + i * 3 + dx, y, i * 100 < volume * 12 ? secondary : Color(28,46,69));
+    }
+
+    // Hold the beginning and end of long lines so both are easy to read.
+    auto line = [&](const rgb_matrix::Font& face, const std::string& text, int baseline, Color color, int span) {
+        const int text_width = getTextWidth(face, text);
+        const int overflow = text_width - (span - 8);
+        if (overflow <= 0) {
+            // Align both lines to the panel center, shifting only to clear the timer.
+            const int x = std::min((width - text_width + 1) / 2, span - 4 - text_width);
+            draw_text(face, text, x, baseline, color);
+            return;
+        }
+        const auto phase = elapsed_ms % (3000LL + overflow * 60LL);
+        const int offset = std::clamp<long long>((phase - 1600) / 60, 0, overflow);
+        draw_text(face, text, 4 - offset, baseline, color);
+    };
+    const bool timeline = progress >= 0 && progress <= 1;
+    const int title_y = countdown.empty() ? (detail.empty() ? 23 : 20) : 18;
+    line(abbr_font, title, title_y, white, width);
+    if (!detail.empty()) {
+        const int centered_width = 2 * (footer_width - 4) - width;
+        const auto& face = getTextWidth(game_font, detail) > centered_width ? small_font : game_font;
+        line(face, detail, timeline ? 28 : 29, secondary, footer_width);
+    }
+    if (timeline) {
+        if (!countdown.empty()) {
+            // Mask the scrolling detail before painting the fixed countdown.
+            for (int y = 20; y < 30; ++y)
+                for (int x = footer_width; x < width; ++x)
+                    pixel(x, y, Color(0, 0, 0));
+            int x = timer_x;
+            for (char digit : countdown) {
+                draw_text(abbr_font, std::string(1, digit), x, 29, white);
+                x += 7;
             }
         }
-    } else {
-        center_text(small_font, heading, 0, width, 7, blue);
-    }
-    const int title_width = getTextWidth(abbr_font, title);
-    if (title_width <= width) {
-        center_text(abbr_font, title, 0, width, 21, white);
-    } else {
-        const int cycle = title_width + 20;
-        const int offset = (elapsed_ms / 65) % cycle;
-        draw_text(abbr_font, title, -offset, 21, white);
-        draw_text(abbr_font, title, cycle - offset, 21, white);
-    }
-    const bool show_progress = progress >= 0 && progress <= 1;
-    if (!detail.empty()) {
-        const auto text = detail.substr(0, width / 5);
-        center_text(game_font, text, 0, width, show_progress ? 28 : 31, blue);
-    }
-    if (show_progress) {
-        const int track_width = width - 8;
-        const int filled = std::lround(track_width * progress);
-        const auto track = rgb_matrix::Color(40, 55, 68);
-        for (int x = 0; x < track_width; ++x) {
-            const auto color = x < filled ? blue : track;
-            canvas->SetPixel(x + 4, 30, color.r, color.g, color.b);
-            canvas->SetPixel(x + 4, 31, color.r, color.g, color.b);
+        const int end = width - 1;
+        const int head = std::lround(end * progress);
+        for (int x = 0; x <= end; ++x) {
+            pixel(x, 30, x <= head ? accent : Color(32,48,68));
+            pixel(x, 31, x <= head ? accent : Color(32,48,68));
         }
+        for (int y = 30; y <= 31; ++y)
+            for (int x = std::max(0, head - 1); x <= std::min(end, head + 1); ++x) pixel(x, y, white);
     }
     canvas = matrix->SwapOnVSync(canvas);
 }

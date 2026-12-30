@@ -14,7 +14,7 @@ Display::Display(int rows, int cols, int chain_length, const std::string& hardwa
     options.chain_length = chain_length;
     options.parallel = 1;
     options.hardware_mapping = hardware_mapping.c_str();
-    options.pwm_bits = 11; //8;
+    options.pwm_bits = 8;
     options.pwm_lsb_nanoseconds = 200; //180; //130;  // ✅ Fine for Pi 4 or Zero 2 W
     options.brightness = 90; //75; //50;  // ✅ Fine for Pi 4 or Zero 2 W
 
